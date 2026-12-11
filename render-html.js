@@ -651,19 +651,15 @@ function textContent(node) {
 
 // a one-line plain-text version of a message, for thread activity lines
 const PLAIN_TEXT_LENGTH = 150;
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+// elements which separate their contents from the surrounding text
+const BLOCK_TAGS = new Set(['blockquote', 'br', 'caption', 'details', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'li', 'ol', 'p', 'pre', 'summary', 'table', 'td', 'th', 'tr', 'ul']);
 function toPlainText(content) {
   let text;
   if (content.format === 'org.matrix.custom.html' && content.formatted_body != null) {
-    text = content.formatted_body
-      .replace(/<mx-reply>[\s\S]*?<\/mx-reply>/g, '')
-      .replace(/<br\s*\/?>|<\/(p|li|h[1-6]|blockquote|pre)>/gi, ' ')
-      .replace(/<[^>]*>/g, '')
-      .replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (m, e) =>
-        e[0] === '#'
-          ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))
-          : ENTITIES[e.toLowerCase()] ?? m
-      );
+    let html = content.formatted_body;
+    let fragment = parse5.parseFragment(MSG_CELL, html, { sourceCodeLocationInfo: true });
+    sanitizeChildren(fragment, html);
+    text = plainTextOf(fragment);
   } else {
     let lines = content.body.split('\n');
     // skip the fallback for replies, which quotes the replied-to message
@@ -681,6 +677,18 @@ function toPlainText(content) {
     text = chars.slice(0, PLAIN_TEXT_LENGTH - 1).join('').trimEnd() + '…';
   }
   return text;
+}
+
+function plainTextOf(node) {
+  if (node.nodeName === '#text') {
+    return node.value;
+  }
+  if (node.nodeName === 'mx-reply') {
+    // the quoted message being replied to
+    return '';
+  }
+  let inner = (node.childNodes ?? []).map(plainTextOf).join('');
+  return BLOCK_TAGS.has(node.nodeName) ? ` ${inner} ` : inner;
 }
 
 function formatTime(ts) {

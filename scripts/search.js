@@ -59,6 +59,10 @@ async function load(configUrl) {
       if (query.length < 3) {
         throw new Error('must be at least 3 characters');
       }
+      let ftsQuery = toFtsQuery(query);
+      if (ftsQuery === '') {
+        throw new Error('must contain at least one letter or number');
+      }
 
       if (sort.value !== lastSort) {
         offset = 0;
@@ -79,7 +83,7 @@ async function load(configUrl) {
       more(false);
 
       // we fetch an extra so we can tell if we're done
-      let cmd = `select * from search where search match '${escapeForSql(query)}' order by rowid ${sort.value === 'newest' ? 'desc' : ''} limit ${perPage + 1} offset ${offset}`;
+      let cmd = `select * from search where search match '${ftsQuery.replace(/'/g, "''")}' order by rowid ${sort.value === 'newest' ? 'desc' : ''} limit ${perPage + 1} offset ${offset}`;
 
       worker.worker.bytesRead = 0;
       let page = await worker.db.query(cmd);
@@ -194,12 +198,24 @@ function getNickClass(nick) {
 }
 
 
-// the database is read-only, so don't worry too much about it
-function escapeForSql(str) {
-  return str
-    .replace(/\s+/g, ' ')
-    .replace(/'/g, "''")
-    .replace(/[:-;]/g, ' '); // these are fts5 queries, where `:` and `-` have meaning; see https://www.sqlite.org/fts5.html#full_text_query_syntax
+// FTS5 queries have their own syntax, in which most punctuation is an error or means something
+// so match each word (or "quoted phrase") literally, by making it an FTS5 string, which gets tokenized like the indexed text
+// a trailing * still means a prefix search
+function toFtsQuery(input) {
+  let terms = [];
+  for (let [, phrase, phrasePrefix, word] of input.matchAll(/"([^"]*)"?(\*?)|(\S+)/g)) {
+    let text = phrase ?? word;
+    let prefix = phrase != null ? phrasePrefix === '*' : word.endsWith('*');
+    if (phrase == null && prefix) {
+      text = text.slice(0, -1);
+    }
+    // FTS5 ignores punctuation, so a term without any letters or numbers would match nothing
+    if (!/[\p{L}\p{N}]/u.test(text)) {
+      continue;
+    }
+    terms.push('"' + text.replace(/"/g, '""') + '"' + (prefix ? '*' : ''));
+  }
+  return terms.join(' ');
 }
 
 function escapeForHtml(str) {
