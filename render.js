@@ -12,18 +12,6 @@ let txt = require('./render-txt.js');
 let sql = require('./render-sql.js');
 let html = require('./render-html.js');
 
-// the search script is built separately (and not checked in), so make sure it's up to date before publishing anything which depends on it
-function checkSearchBundle() {
-  let bundle = path.join(__dirname, 'resources', 'search-js', 'search.js');
-  let source = path.join(__dirname, 'scripts', 'search.js');
-  if (!fs.existsSync(bundle) || fs.statSync(bundle).mtimeMs < fs.statSync(source).mtimeMs) {
-    console.error(`The search script at ${path.relative(process.cwd(), bundle)} is missing or older than its source. Run \`npm run build-search-script\` and then re-run this.`);
-    process.exit(1);
-  }
-}
-
-checkSearchBundle();
-
 let roomsWithDays = rooms.map(({ room, historical }) => {
   let jsonDir = path.join(historical ? historicalRoot : root, room);
   return { room, historical, jsonDir, days: listDays(jsonDir).reverse() };

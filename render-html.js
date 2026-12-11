@@ -4,6 +4,7 @@ let fs = require('fs');
 let path = require('path');
 
 let crc = require('crc-32');
+let esbuild = require('esbuild');
 let parse5 = require('parse5');
 
 let { sanitizeRoomName, shortSenderName, pluralize } = require('./utils.js');
@@ -101,6 +102,24 @@ function renderGlobal(roomsWithDays) {
 
   let resourcesDir = path.join(__dirname, 'resources');
   cpr(resourcesDir, indexDir);
+
+  buildSearchScript(path.join(indexDir, 'search-js'));
+}
+
+function buildSearchScript(outDir) {
+  fs.rmSync(outDir, { recursive: true, force: true });
+  esbuild.buildSync({
+    entryPoints: [path.join(__dirname, 'scripts', 'search.js')],
+    outfile: path.join(outDir, 'search.js'),
+    bundle: true,
+    minify: true,
+    format: 'iife',
+    logLevel: 'warning',
+  });
+  let httpvfsDir = path.dirname(require.resolve('sql.js-httpvfs'));
+  for (let file of ['sqlite.worker.js', 'sql-wasm.wasm']) {
+    fs.copyFileSync(path.join(httpvfsDir, file), path.join(outDir, file));
+  }
 }
 
 function cpr(inDir, outDir) {

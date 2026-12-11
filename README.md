@@ -52,9 +52,7 @@ So we get full-text search by reducing the problem to querying a SQL database wi
 
 `npm run render` creates the databases if they don't exist, and keeps them up to date. Any change to `render-sql.js` (including the schema) causes the databases to be rebuilt from scratch on the next run, as does a missing `state/`.
 
-The first time you build this, or if you modify `scripts/search.js`, you'll need to run `npm run build-search-script`; `npm run render` refuses to run if the built script is missing or older than its source. (The script sets `NODE_OPTIONS=--openssl-legacy-provider`, which the old version of webpack used here needs on recent versions of node.) That uses webpack, which is pretty slow. If I could figure out how to get esbuild to include wasm resources, I'd use esbuild instead and have it run as part of `render`, but as it is I don't want to add the overhead required to run webpack to rebuild a script which never changes.
-
-The `sqlite`, `sqlite3`, and `sql.js-httpvfs` dependencies are only used for search. You can skip them if you're not going to make the pages searchable.
+The `sql.js-httpvfs` and `esbuild` dependencies are only used for search.
 
 Note that I'm using [a fork](https://github.com/phiresky/sql.js-httpvfs/pull/20) of the original `sql.js-httpvfs` which has support for bailing out when you've requested too much data. The tarball for the fork is committed to this repo.
 

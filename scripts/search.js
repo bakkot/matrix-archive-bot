@@ -1,13 +1,12 @@
-/* this gets compiled by webpack */
+/* this gets bundled by `buildSearchScript` in render-html.js, which puts sql.js-httpvfs's worker and wasm alongside it */
 
 import { createDbWorker } from 'sql.js-httpvfs';
 import { default as crc } from 'crc-32';
 
-const workerUrl = new URL(
-  'sql.js-httpvfs/dist/sqlite.worker.js',
-  import.meta.url
-);
-const wasmUrl = new URL('sql.js-httpvfs/dist/sql-wasm.wasm', import.meta.url);
+// this script is loaded from pages at different depths, so find the worker and wasm relative to the script itself
+const scriptUrl = document.currentScript.src;
+const workerUrl = new URL('sqlite.worker.js', scriptUrl);
+const wasmUrl = new URL('sql-wasm.wasm', scriptUrl);
 
 async function load(configUrl) {
   // this is called from the <head>, so we need to wait for the elements to exist
