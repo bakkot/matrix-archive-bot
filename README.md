@@ -28,7 +28,7 @@ Each room's logs go in `logs/json/ROOM`, where `ROOM` is derived from the room's
 
 ## Threads
 
-Messages in threads are stored alongside every other message in the per-day JSON files; the thread structure is reconstructed from their `m.relates_to` at render time. Each thread gets its own page at `ROOM/threads/YYYY-MM-DD-NN`, where the date is the date of the thread's root message and `NN` counts the threads rooted on that day, in order of their first reply. Thread replies are not displayed on the per-day pages, and the root gets a link to the thread. Replies still count towards the per-day pages' `#L` permalink numbering, and a link to a reply's `#L` anchor on a day page (such as one made before threads were displayed separately) redirects to that reply on the thread page. On days with replies to threads whose root is on an earlier day, a "thread activity" line at the time of the first such reply links to them. `ROOM/threads/` lists all of a room's threads; the root messages shown there and in the thread activity lines are cached in `state/`. Plaintext logs work the same way, with threads in `plaintext/threads/`.
+Messages in threads are stored alongside every other message in the per-day JSON files. Each thread gets its own page at `ROOM/threads/YYYY-MM-DD-NN`, where the date is the date of the thread's root message and `NN` counts the threads rooted on that day, in order of their first reply. Thread replies are not displayed on the per-day pages, and the root gets a link to the thread. Replies still count towards the per-day pages' `#L` permalink numbering, and a link to a reply's `#L` anchor on a day page redirects to that reply on the thread page. On days with replies to threads whose root is on an earlier day, a "thread activity" line at the time of the first such reply links to them. `ROOM/threads/` lists all of a room's threads. Plaintext logs work the same way, with threads in `plaintext/threads/`.
 
 ## Reactions
 
@@ -36,11 +36,9 @@ Reactions are stored in `logs/json/ROOM/reactions/YYYY-MM-DD.json`, along with r
 
 ## Redactions
 
-When `collect` sees a redaction of a logged message, it removes the message's contents (and those of any edits of it) from the JSON logs, keeping only its ID, sender, timestamp, and relations. Anyone can send a redaction, but it only takes effect if its sender is allowed to redact the message, so `collect` first asks the server whether the message was actually redacted. Rendering treats a message with no contents as deleted: it's not displayed, but still counts towards `#L` numbering, and a thread with no remaining replies is displayed as if it weren't a thread.
+When `collect` sees a redaction of a logged message, it removes the message's contents (and those of any edits of it) from the JSON logs, keeping only its ID, sender, timestamp, and relations. If you're storing logs elsewhere (e.g. git) you'll need to handle those as well somehow.
 
-`npm run collect -- --check-redactions` instead pages through every room's full history and does the same for every logged message which the server says has been redacted. That catches redactions which `collect` didn't see, e.g. those from before it recorded redactions.
-
-Removing a message from the logs doesn't remove it from the history of whatever repository you publish them in.
+`npm run collect -- --check-redactions` instead pages through every room's full history and does the same for every logged message which the server says has been redacted, which catches any redactions `collect` missed.
 
 The list of rooms is loaded from a dynamically generated script, rather than being hardcoded into pages, so there's no need to regenerate just because you've added a new room.
 

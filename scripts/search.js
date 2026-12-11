@@ -198,8 +198,7 @@ function getNickClass(nick) {
 }
 
 
-// FTS5 queries have their own syntax, in which most punctuation is an error or means something
-// so match each word (or "quoted phrase") literally, by making it an FTS5 string, which gets tokenized like the indexed text
+// FTS5 treats most punctuation as syntax, so match each word (or "quoted phrase") literally by making it an FTS5 string
 // a trailing * still means a prefix search
 function toFtsQuery(input) {
   let terms = [];

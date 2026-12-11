@@ -32,7 +32,7 @@ function isDeleted(event) {
   return event.content?.msgtype == null;
 }
 
-// the content of a message we know how to display; anyone can send anything, so this is checked before storing a message or applying an edit
+// the content of a message we know how to display
 function isValidContent(content) {
   return (content?.msgtype === 'm.text' || content?.msgtype === 'm.emote')
     && typeof content.body === 'string'
@@ -40,7 +40,7 @@ function isValidContent(content) {
 }
 
 // returns whether `replacer` is an edit of `target`, in which case it shouldn't be displayed separately
-// the edit is only applied if it's valid, since otherwise anyone could edit anyone else's messages
+// the edit is only applied if it's from `target`'s sender and its new content is valid
 function applyEdit(target, replacer) {
   let newContent = replacer.content['m.new_content'];
   if (newContent == null) {

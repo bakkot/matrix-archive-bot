@@ -6,7 +6,7 @@
 // so I guess we're just gonna talk to the API directly
 
 import fs from 'fs';
-import { inspect } from 'util';
+import { inspect, parseArgs } from 'util';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { isValidContent } from './utils.js';
@@ -17,6 +17,13 @@ let logDir = path.join(__dirname, 'logs', 'json');
 let lastSeenFilename = 'last-seen-event.txt';
 // different rooms can map to the same directory (e.g. if they have the same name), so each directory records which room it's for
 let roomIdFilename = 'room-id.txt';
+
+let { values: args } = parseArgs({
+  options: {
+    // instead of fetching new messages, check all logged messages for redactions
+    'check-redactions': { type: 'boolean', default: false },
+  },
+});
 
 let creds = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'credentials.json'), 'utf8'));
 
@@ -140,9 +147,8 @@ const REACTIONS_DIR = 'reactions';
 
   // update logs for all rooms
   // massive parallelism here is fine because `api()` is self-limiting
-  let checkRedactions = process.argv.includes('--check-redactions');
   await Promise.all(assignDirectories(allNonSpaceRooms).map(async room => {
-    if (checkRedactions) {
+    if (args['check-redactions']) {
       await checkAllRedactions(room);
       return;
     }
@@ -457,8 +463,7 @@ function writeDayFile(file, events) {
   fs.writeFileSync(file, contents, 'utf8');
 }
 
-// anyone can send a redaction, but it only takes effect if its sender was allowed to redact the message
-// the server checks that and we can't, so ask the server whether each message was actually redacted
+// a redaction only takes effect if its sender was allowed to make it, which only the server knows, so ask it whether each message was actually redacted
 async function applyRedactions(roomId, roomDir, eventIds) {
   let redacted = new Map();
   for (let eventId of eventIds) {
@@ -476,7 +481,6 @@ async function applyRedactions(roomId, roomDir, eventIds) {
 }
 
 // checks every logged message in the room with the server, and removes the contents of those which have been redacted
-// redactions are normally applied as they're fetched, but this catches any the logs missed, e.g. from before they recorded redactions
 async function checkAllRedactions({ roomId, name, historyEventId, roomDir }) {
   console.log(`checking for redactions in ${name}`);
   let context = await api(`rooms/${roomId}/context/${historyEventId}?limit=0&filter=${MESSAGES_ONLY_FILTER}`);
@@ -504,8 +508,8 @@ async function checkAllRedactions({ roomId, name, historyEventId, roomDir }) {
   scrubStoredMessages(roomDir, redacted);
 }
 
+// removes the contents of redacted messages, and of any edits of them, from the logs
 // `redacted` maps the IDs of redacted messages to their days
-// this removes their contents, and those of any edits of them, from the logs, since the logs are public
 function scrubStoredMessages(roomDir, redacted) {
   if (redacted.size === 0) {
     return;
@@ -542,8 +546,7 @@ function scrubStoredMessages(roomDir, redacted) {
   }
 }
 
-// keep the relations, so that a redacted thread reply stays in its thread, and a redacted edit is still hidden rather than displayed as a message
-// (which keeps the `#L` numbering of the rendered logs stable)
+// keep the relations, so that a redacted thread reply stays in its thread and a redacted edit stays hidden, which keeps `#L` numbering stable
 function redactedContent(content) {
   let redacted = {};
   if (content['m.relates_to'] != null) {
