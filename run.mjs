@@ -138,6 +138,7 @@ const REACTIONS_DIR = 'reactions';
 
       allNonSpaceRooms.push({
         roomId,
+        canRedactOthers: redactionPermissions(state, createEvent),
         name,
         historyEventId: historyEvent.event_id,
       });
@@ -152,7 +153,7 @@ const REACTIONS_DIR = 'reactions';
       await checkAllRedactions(room);
       return;
     }
-    let { roomId, name, historyEventId, roomDir } = room;
+    let { roomId, name, historyEventId, roomDir, canRedactOthers } = room;
     console.log(`fetching messages for ${name}`);
 
     let reactionsDir = path.join(roomDir, REACTIONS_DIR);
@@ -211,7 +212,7 @@ const REACTIONS_DIR = 'reactions';
     let nameMap = null;
     let messages = [];
     let reactions = [];
-    let redactedIds = [];
+    let redactions = [];
 
     async function addEvents(events) {
       for (let [index, event] of events.entries()) {
@@ -252,7 +253,7 @@ const REACTIONS_DIR = 'reactions';
           // `redacts` moved into `content` in room version 11
           let redacts = event.content?.redacts ?? event.redacts;
           if (redacts != null) {
-            redactedIds.push(redacts);
+            redactions.push({ redacts, sender: event.sender });
             reactions.push({
               type: event.type,
               redacts,
@@ -351,7 +352,7 @@ const REACTIONS_DIR = 'reactions';
 
     saveDays(roomDir, messages, true);
     saveDays(reactionsDir, reactions, true);
-    await applyRedactions(roomId, roomDir, redactedIds);
+    applyRedactions(roomDir, redactions, canRedactOthers);
 
     if (!hasOldId || lastSeenId !== latestEventId) {
       fs.writeFileSync(lastSeenFile, latestEventId, 'utf8');
@@ -463,21 +464,34 @@ function writeDayFile(file, events) {
   fs.writeFileSync(file, contents, 'utf8');
 }
 
-// a redaction only takes effect if its sender was allowed to make it, which only the server knows, so ask it whether each message was actually redacted
-async function applyRedactions(roomId, roomDir, eventIds) {
-  let redacted = new Map();
-  for (let eventId of eventIds) {
-    // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3roomsroomideventeventid
-    let event = await api(`rooms/${encodeURIComponent(roomId)}/event/${encodeURIComponent(eventId)}`);
-    if (event.errcode) {
-      console.log(`could not check whether ${eventId} was redacted: ${event.errcode} (${event.error})`);
-      continue;
-    }
-    if (event.type === 'm.room.message' && event.unsigned?.redacted_because != null) {
-      redacted.set(eventId, tsToDay(event.origin_server_ts));
-    }
+// a redaction only takes effect if its sender sent the message, or is allowed to redact other people's messages
+function applyRedactions(roomDir, redactions, canRedactOthers) {
+  if (redactions.length === 0) {
+    return;
   }
-  scrubStoredMessages(roomDir, redacted);
+  let sendersByTarget = new Map();
+  for (let { redacts, sender } of redactions) {
+    if (!sendersByTarget.has(redacts)) {
+      sendersByTarget.set(redacts, []);
+    }
+    sendersByTarget.get(redacts).push(sender);
+  }
+  scrubStoredMessages(roomDir, event =>
+    sendersByTarget.get(event.id)?.some(sender => sender === event.senderId || canRedactOthers(sender)) ?? false
+  );
+}
+
+// returns a function which says whether a user can redact other people's messages, according to the room's current state
+// https://spec.matrix.org/latest/client-server-api/#mroomredaction
+function redactionPermissions(state, createEvent) {
+  let powerLevels = state.find(e => e.type === 'm.room.power_levels' && e.state_key === '')?.content;
+  // creators have unlimited power from room version 12, and the defaults give the creator 100 if there's no power levels event
+  let roomVersion = Number(createEvent.content?.room_version ?? 1);
+  let creators = roomVersion >= 12 || powerLevels == null
+    ? [createEvent.sender, ...(createEvent.content?.additional_creators ?? [])]
+    : [];
+  let required = Number(powerLevels?.redact ?? 50);
+  return userId => creators.includes(userId) || Number(powerLevels?.users?.[userId] ?? powerLevels?.users_default ?? 0) >= required;
 }
 
 // checks every logged message in the room with the server, and removes the contents of those which have been redacted
@@ -487,7 +501,7 @@ async function checkAllRedactions({ roomId, name, historyEventId, roomDir }) {
   if (context.errcode) {
     throw new Error(`could not fetch history for ${name}, errcode: ${context.errcode} (${context.error})`);
   }
-  let redacted = new Map();
+  let redacted = new Set();
   let from = context.end;
   while (true) {
     let res = await api(`rooms/${roomId}/messages?dir=f&limit=1000&from=${from}&filter=${MESSAGES_ONLY_FILTER}`);
@@ -496,7 +510,7 @@ async function checkAllRedactions({ roomId, name, historyEventId, roomDir }) {
     }
     for (let event of res.chunk) {
       if (event.unsigned?.redacted_because != null) {
-        redacted.set(event.event_id, tsToDay(event.origin_server_ts));
+        redacted.add(event.event_id);
       }
     }
     // as in the main loop, the end of history is signaled by the token not changing
@@ -505,24 +519,20 @@ async function checkAllRedactions({ roomId, name, historyEventId, roomDir }) {
     }
     from = res.end;
   }
-  scrubStoredMessages(roomDir, redacted);
+  scrubStoredMessages(roomDir, event => redacted.has(event.id));
 }
 
-// removes the contents of redacted messages, and of any edits of them, from the logs
-// `redacted` maps the IDs of redacted messages to their days
-function scrubStoredMessages(roomDir, redacted) {
+// removes the contents of the logged messages for which `isRedacted` returns true, and of any edits of them
+function scrubStoredMessages(roomDir, isRedacted) {
+  let days = fs.readdirSync(roomDir)
+    .filter(f => /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$/.test(f))
+    .map(file => ({ file: path.join(roomDir, file), events: JSON.parse(fs.readFileSync(path.join(roomDir, file), 'utf8')) }));
+  let redacted = new Set(days.flatMap(d => d.events).filter(isRedacted).map(e => e.id));
   if (redacted.size === 0) {
     return;
   }
-  // edits always come after the message they edit
-  let firstDay = [...redacted.values()].sort()[0];
   let scrubbed = 0;
-  for (let file of fs.readdirSync(roomDir).filter(f => /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$/.test(f)).sort()) {
-    if (file < firstDay + '.json') {
-      continue;
-    }
-    let filePath = path.join(roomDir, file);
-    let events = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  for (let { file, events } of days) {
     let changed = false;
     for (let event of events) {
       let relation = event.content?.['m.relates_to'];
@@ -538,7 +548,7 @@ function scrubStoredMessages(roomDir, redacted) {
       }
     }
     if (changed) {
-      writeDayFile(filePath, events);
+      writeDayFile(file, events);
     }
   }
   if (scrubbed > 0) {
