@@ -476,11 +476,12 @@ const MATRIX_USER_LINK = 'https://matrix.to/#/@';
 const MSG_CELL = parse5.defaultTreeAdapter.createElement('td', parse5.html.NS.HTML, []);
 
 // don't add links inside these
-const NO_LINKIFY = new Set(['a', 'pre', 'script', 'style', 'textarea', 'title']);
+const NO_LINKIFY = new Set(['a', 'pre']);
 
 // parsing as the contents of a table cell also ensures the result is balanced, so a message can't break the surrounding page structure
 function renderMessageHtml(html) {
-  let fragment = parse5.parseFragment(MSG_CELL, html);
+  let fragment = parse5.parseFragment(MSG_CELL, html, { sourceCodeLocationInfo: true });
+  sanitizeChildren(fragment, html);
   walk(fragment, node => {
     if (node.nodeName === 'mx-reply') {
       // the reply fallback's blockquote starts with "In reply to", a link to the sender, and a <br>; drop those
@@ -502,6 +503,96 @@ function renderMessageHtml(html) {
     }
   });
   return parse5.serialize(fragment);
+}
+
+// the tags and attributes which the Matrix spec allows in `formatted_body`, plus `font` and `strike` which older versions allowed
+// each attribute maps to a test its value must pass
+const COLOR = v => /^#[0-9a-f]{6}$/i.test(v);
+const ALLOWED_ATTRIBUTES = {
+  a: { href: v => /^(https?|ftp|mailto|magnet):/i.test(v.trim()) },
+  code: { class: v => /^language-\S+$/.test(v) },
+  div: { 'data-mx-maths': () => true },
+  font: { color: COLOR, 'data-mx-color': COLOR, 'data-mx-bg-color': COLOR },
+  ol: { start: v => /^\d+$/.test(v) },
+  span: { 'data-mx-color': COLOR, 'data-mx-bg-color': COLOR, 'data-mx-spoiler': () => true, 'data-mx-maths': () => true },
+};
+// the contents of these are parsed as text rather than HTML
+const RAW_TEXT_TAGS = new Set(['iframe', 'noembed', 'noframes', 'noscript', 'plaintext', 'script', 'style', 'textarea', 'title', 'xmp']);
+const ALLOWED_TAGS = new Set([
+  ...Object.keys(ALLOWED_ATTRIBUTES),
+  'b', 'blockquote', 'br', 'caption', 'del', 'details', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'li', 'mx-reply',
+  'p', 'pre', 's', 'strike', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'u', 'ul',
+]);
+
+// `html` is the source `parent` was parsed from
+function sanitizeChildren(parent, html) {
+  parent.childNodes = parent.childNodes.flatMap(child => sanitizeNode(child, html));
+  for (let child of parent.childNodes) {
+    child.parentNode = parent;
+  }
+}
+
+// returns the nodes to replace `node` with
+function sanitizeNode(node, html) {
+  if (node.nodeName === '#text') {
+    return [node];
+  }
+  if (node.tagName == null) {
+    // comments, mostly
+    return [];
+  }
+  if (node.tagName === 'template') {
+    // a template's contents are kept separately from its children
+    node.childNodes = node.content.childNodes;
+  }
+  if (!RAW_TEXT_TAGS.has(node.tagName)) {
+    sanitizeChildren(node, html);
+  }
+  if (node.tagName === 'img' && getAttr(node, 'src')?.startsWith('mxc:')) {
+    // browsers can't load `mxc:` URLs, so just show the alt text
+    let alt = getAttr(node, 'alt') ?? getAttr(node, 'title');
+    return alt ? [textNode(alt)] : [];
+  }
+  if (!ALLOWED_TAGS.has(node.tagName) || node.namespaceURI !== parse5.html.NS.HTML) {
+    // in practice these are almost always a client failing to escape something like "we should add <foo>", so show it as written
+    let loc = node.sourceCodeLocation;
+    if (loc?.startTag == null) {
+      return node.childNodes;
+    }
+    let startTag = html.slice(loc.startTag.startOffset, loc.startTag.endOffset);
+    let endTag = loc.endTag == null ? [] : [textNode(html.slice(loc.endTag.startOffset, loc.endTag.endOffset))];
+    let children = node.childNodes;
+    if (RAW_TEXT_TAGS.has(node.tagName)) {
+      // the parser treated everything up to the end tag (often the rest of the message) as text, so parse that as HTML instead
+      let inner = html.slice(loc.startTag.endOffset, loc.endTag?.startOffset ?? html.length);
+      let innerFragment = parse5.parseFragment(MSG_CELL, inner, { sourceCodeLocationInfo: true });
+      sanitizeChildren(innerFragment, inner);
+      children = innerFragment.childNodes;
+    }
+    return [textNode(startTag), ...children, ...endTag];
+  }
+  if (node.tagName === 'a') {
+    // some client percent-encodes entire URLs in mentions, as in `https%3A%2F%2Fmatrix.to%2F%23%2F%40user%3Aexample.org`
+    let href = node.attrs.find(a => a.name === 'href');
+    if (href != null && /^https?%3A/i.test(href.value)) {
+      try {
+        href.value = decodeURIComponent(href.value);
+      } catch {}
+    }
+  }
+  let allowed = ALLOWED_ATTRIBUTES[node.tagName] ?? {};
+  node.attrs = node.attrs.filter(a => Object.hasOwn(allowed, a.name) && allowed[a.name](a.value));
+  let color = getAttr(node, 'data-mx-color');
+  let bgColor = getAttr(node, 'data-mx-bg-color');
+  if (color != null || bgColor != null) {
+    let style = (color == null ? '' : `color: ${color};`) + (bgColor == null ? '' : `background-color: ${bgColor};`);
+    node.attrs.push({ name: 'style', value: style });
+  }
+  return [node];
+}
+
+function textNode(value) {
+  return { nodeName: '#text', value, parentNode: null };
 }
 
 function linkifyTextNode(textNode) {
