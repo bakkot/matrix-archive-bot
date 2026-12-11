@@ -8,7 +8,7 @@ let esbuild = require('esbuild');
 let parse5 = require('parse5');
 
 let { sanitizeRoomName, shortSenderName, pluralize } = require('./utils.js');
-let { hash, codeVersion, loadDays, threadEvents, threadDays } = require('./model.js');
+let { hash, codeVersion, loadDays, threadEvents, threadDays, isEmptyThread } = require('./model.js');
 
 const VERSION = codeVersion(__filename);
 
@@ -197,7 +197,7 @@ function renderDay(room, day, events, activity, prev, next, hasSearch, hasThread
       // so emit a hidden row with the anchor, which logs.js uses to redirect links to the reply to the thread page
       let { thread } = event;
       let href = `threads/${thread.slug}#L${event.threadIdx}`;
-      if (thread.root == null && event.isFirstReply) {
+      if (thread.root == null && event.isFirstReply && !isEmptyThread(thread)) {
         rendered.push(renderThreadSummary(thread, `[thread on a message which was not logged]: ${pluralize(thread.count, 'message')}`));
         anyVisible = true;
       }
@@ -205,15 +205,18 @@ function renderDay(room, day, events, activity, prev, next, hasSearch, hasThread
       continue;
     }
     let thread = event.threadRootOf;
-    let row = renderEvent(event, id, thread == null ? '' : renderThreadMeta(thread, 'threads/', pluralize(thread.count, 'message')));
-    if (row !== '') {
-      anyVisible = true;
-    } else if (thread != null) {
-      // the root was deleted
-      row = renderThreadSummary(thread, `[deleted message]: ${pluralize(thread.count, 'message')}`);
-      anyVisible = true;
+    if (event.content.msgtype == null) {
+      // the message was deleted, but keep its anchor so the `#L` numbering of the rest of the page doesn't change
+      rendered.push(`<tr id="${id}" hidden></tr>`);
+      if (thread != null && !isEmptyThread(thread)) {
+        // the thread's replies are still reachable from here
+        rendered.push(renderThreadSummary(thread, `[deleted message]: ${pluralize(thread.count, 'message')}`));
+        anyVisible = true;
+      }
+      continue;
     }
-    rendered.push(row);
+    rendered.push(renderEvent(event, id, thread == null || isEmptyThread(thread) ? '' : renderThreadMeta(thread, 'threads/', pluralize(thread.count, 'message'))));
+    anyVisible = true;
   }
   let rows;
   if (events.length === 0) {
@@ -274,7 +277,8 @@ function renderSnippet(thread) {
 function renderThreadIndex(room, threads, hasSearch) {
   let rendered = [];
   let lastYear = null;
-  for (let thread of [...threads].reverse()) {
+  let shown = threads.filter(t => !isEmptyThread(t));
+  for (let thread of [...shown].reverse()) {
     let year = thread.day.slice(0, 4);
     if (year !== lastYear) {
       rendered.push(`<tr class="day-divider"><td colspan="3">${year}</td></tr>`);
@@ -296,7 +300,7 @@ function renderThreadIndex(room, threads, hasSearch) {
   }
 
   let sidebar = `
-<div class="title">${room}<br>${pluralize(threads.length, 'thread')}<br><a href="../plaintext/">plaintext logs</a></div>
+<div class="title">${room}<br>${pluralize(shown.length, 'thread')}<br><a href="../plaintext/">plaintext logs</a></div>
 <div class="nav"><a href="../" class="nav-link"><span>latest logs</span></a></div>
 ${renderRoomList(null, room)}`;
 
@@ -329,7 +333,9 @@ function renderThread(room, thread, { root, replies }, prev, next, hasSearch) {
       rendered.push(`<tr class="day-divider"><td colspan="3">${reply.day}</td></tr>`);
       lastDay = reply.day;
     }
-    rendered.push(renderEvent(reply, `L${reply.threadIdx}`));
+    let id = `L${reply.threadIdx}`;
+    // keep a deleted reply's anchor, so the `#L` numbering of the rest of the page doesn't change
+    rendered.push(reply.content.msgtype == null ? `<tr id="${id}" hidden></tr>` : renderEvent(reply, id));
   }
 
   let startLink = thread.root == null

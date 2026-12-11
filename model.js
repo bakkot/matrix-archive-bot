@@ -410,4 +410,9 @@ function threadDays(thread) {
   return [...new Set([thread.root?.day, ...thread.replies.map(r => r.day)].filter(d => d != null))];
 }
 
-module.exports = { hash, codeVersion, prepareRoom, loadDays, threadEvents, threadDays };
+// a thread all of whose replies were deleted, which is displayed as if it weren't a thread
+function isEmptyThread(thread) {
+  return thread.count === 0;
+}
+
+module.exports = { hash, codeVersion, prepareRoom, loadDays, threadEvents, threadDays, isEmptyThread };

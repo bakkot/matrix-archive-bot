@@ -57,6 +57,7 @@ async function api(path) {
   }
 }
 
+const MESSAGES_ONLY_FILTER = encodeURIComponent(`{"types":["m.room.message"]}`);
 const MESSAGE_AND_MEMBER_FILTER = encodeURIComponent(`{"types":["m.room.message","m.room.member","m.reaction","m.room.redaction"],"lazy_load_members":true}`);
 
 // reactions, and redactions (which are how reactions are removed), are stored in this subdirectory of the room's directory
@@ -139,7 +140,13 @@ const REACTIONS_DIR = 'reactions';
 
   // update logs for all rooms
   // massive parallelism here is fine because `api()` is self-limiting
-  await Promise.all(assignDirectories(allNonSpaceRooms).map(async ({ roomId, name, historyEventId, roomDir }) => {
+  let checkRedactions = process.argv.includes('--check-redactions');
+  await Promise.all(assignDirectories(allNonSpaceRooms).map(async room => {
+    if (checkRedactions) {
+      await checkAllRedactions(room);
+      return;
+    }
+    let { roomId, name, historyEventId, roomDir } = room;
     console.log(`fetching messages for ${name}`);
 
     let reactionsDir = path.join(roomDir, REACTIONS_DIR);
@@ -198,6 +205,7 @@ const REACTIONS_DIR = 'reactions';
     let nameMap = null;
     let messages = [];
     let reactions = [];
+    let redactedIds = [];
 
     async function addEvents(events) {
       for (let [index, event] of events.entries()) {
@@ -238,6 +246,7 @@ const REACTIONS_DIR = 'reactions';
           // `redacts` moved into `content` in room version 11
           let redacts = event.content?.redacts ?? event.redacts;
           if (redacts != null) {
+            redactedIds.push(redacts);
             reactions.push({
               type: event.type,
               redacts,
@@ -336,6 +345,7 @@ const REACTIONS_DIR = 'reactions';
 
     saveDays(roomDir, messages, true);
     saveDays(reactionsDir, reactions, true);
+    await applyRedactions(roomId, roomDir, redactedIds);
 
     if (!hasOldId || lastSeenId !== latestEventId) {
       fs.writeFileSync(lastSeenFile, latestEventId, 'utf8');
@@ -437,8 +447,110 @@ function saveDays(dir, events, forceLast = false) {
     let sorted = [...existing, ...forDay]
       .filter((e) => (seenIds.has(e.id) ? false : (seenIds.add(e.id), true)))
       .sort((a, b) => a.ts - b.ts);
-    // we don't just JSON.stringify because we want each event on its own line, for readability
-    let contents = sorted.length === 0 ? '[]' : '[\n' + sorted.map((e) => JSON.stringify(e)).join(',\n') + '\n]';
-    fs.writeFileSync(file, contents, 'utf8');
+    writeDayFile(file, sorted);
   }
+}
+
+function writeDayFile(file, events) {
+  // we don't just JSON.stringify because we want each event on its own line, for readability
+  let contents = events.length === 0 ? '[]' : '[\n' + events.map((e) => JSON.stringify(e)).join(',\n') + '\n]';
+  fs.writeFileSync(file, contents, 'utf8');
+}
+
+// anyone can send a redaction, but it only takes effect if its sender was allowed to redact the message
+// the server checks that and we can't, so ask the server whether each message was actually redacted
+async function applyRedactions(roomId, roomDir, eventIds) {
+  let redacted = new Map();
+  for (let eventId of eventIds) {
+    // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3roomsroomideventeventid
+    let event = await api(`rooms/${encodeURIComponent(roomId)}/event/${encodeURIComponent(eventId)}`);
+    if (event.errcode) {
+      console.log(`could not check whether ${eventId} was redacted: ${event.errcode} (${event.error})`);
+      continue;
+    }
+    if (event.type === 'm.room.message' && event.unsigned?.redacted_because != null) {
+      redacted.set(eventId, tsToDay(event.origin_server_ts));
+    }
+  }
+  scrubStoredMessages(roomDir, redacted);
+}
+
+// checks every logged message in the room with the server, and removes the contents of those which have been redacted
+// redactions are normally applied as they're fetched, but this catches any the logs missed, e.g. from before they recorded redactions
+async function checkAllRedactions({ roomId, name, historyEventId, roomDir }) {
+  console.log(`checking for redactions in ${name}`);
+  let context = await api(`rooms/${roomId}/context/${historyEventId}?limit=0&filter=${MESSAGES_ONLY_FILTER}`);
+  if (context.errcode) {
+    throw new Error(`could not fetch history for ${name}, errcode: ${context.errcode} (${context.error})`);
+  }
+  let redacted = new Map();
+  let from = context.end;
+  while (true) {
+    let res = await api(`rooms/${roomId}/messages?dir=f&limit=1000&from=${from}&filter=${MESSAGES_ONLY_FILTER}`);
+    if (res.errcode) {
+      throw new Error(`could not fetch history for ${name}, errcode: ${res.errcode} (${res.error})`);
+    }
+    for (let event of res.chunk) {
+      if (event.unsigned?.redacted_because != null) {
+        redacted.set(event.event_id, tsToDay(event.origin_server_ts));
+      }
+    }
+    // as in the main loop, the end of history is signaled by the token not changing
+    if (res.end == null || res.end === from) {
+      break;
+    }
+    from = res.end;
+  }
+  scrubStoredMessages(roomDir, redacted);
+}
+
+// `redacted` maps the IDs of redacted messages to their days
+// this removes their contents, and those of any edits of them, from the logs, since the logs are public
+function scrubStoredMessages(roomDir, redacted) {
+  if (redacted.size === 0) {
+    return;
+  }
+  // edits always come after the message they edit
+  let firstDay = [...redacted.values()].sort()[0];
+  let scrubbed = 0;
+  for (let file of fs.readdirSync(roomDir).filter(f => /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$/.test(f)).sort()) {
+    if (file < firstDay + '.json') {
+      continue;
+    }
+    let filePath = path.join(roomDir, file);
+    let events = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    let changed = false;
+    for (let event of events) {
+      let relation = event.content?.['m.relates_to'];
+      let editOf = relation?.rel_type === 'm.replace' ? relation.event_id : null;
+      if (!redacted.has(event.id) && !redacted.has(editOf)) {
+        continue;
+      }
+      let content = redactedContent(event.content);
+      if (JSON.stringify(content) !== JSON.stringify(event.content)) {
+        event.content = content;
+        changed = true;
+        ++scrubbed;
+      }
+    }
+    if (changed) {
+      writeDayFile(filePath, events);
+    }
+  }
+  if (scrubbed > 0) {
+    console.log(`removed the contents of ${scrubbed} redacted messages and edits from ${roomDir}`);
+  }
+}
+
+// keep the relations, so that a redacted thread reply stays in its thread, and a redacted edit is still hidden rather than displayed as a message
+// (which keeps the `#L` numbering of the rendered logs stable)
+function redactedContent(content) {
+  let redacted = {};
+  if (content['m.relates_to'] != null) {
+    redacted['m.relates_to'] = content['m.relates_to'];
+  }
+  if (content['m.new_content'] != null) {
+    redacted['m.new_content'] = {};
+  }
+  return redacted;
 }

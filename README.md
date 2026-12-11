@@ -34,6 +34,14 @@ Messages in threads are stored alongside every other message in the per-day JSON
 
 Reactions are stored in `logs/json/ROOM/reactions/YYYY-MM-DD.json`, along with redactions (which is how reactions get removed). They are not yet rendered.
 
+## Redactions
+
+When `collect` sees a redaction of a logged message, it removes the message's contents (and those of any edits of it) from the JSON logs, keeping only its ID, sender, timestamp, and relations. Anyone can send a redaction, but it only takes effect if its sender is allowed to redact the message, so `collect` first asks the server whether the message was actually redacted. Rendering treats a message with no contents as deleted: it's not displayed, but still counts towards `#L` numbering, and a thread with no remaining replies is displayed as if it weren't a thread.
+
+`npm run collect -- --check-redactions` instead pages through every room's full history and does the same for every logged message which the server says has been redacted. That catches redactions which `collect` didn't see, e.g. those from before it recorded redactions.
+
+Removing a message from the logs doesn't remove it from the history of whatever repository you publish them in.
+
 The list of rooms is loaded from a dynamically generated script, rather than being hardcoded into pages, so there's no need to regenerate just because you've added a new room.
 
 ## Search
@@ -58,4 +66,4 @@ Note that I'm using [a fork](https://github.com/phiresky/sql.js-httpvfs/pull/20)
 
 ## TODO
 
-This bot only supports basic messages for now. Images etc are not logged, and reactions are logged but not displayed. Also, redactions show up as multiple messages.
+This bot only supports basic messages for now. Images etc are not logged, and reactions are logged but not displayed.

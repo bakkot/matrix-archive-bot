@@ -4,7 +4,7 @@ let fs = require('fs');
 let path = require('path');
 
 let { shortSenderName, pluralize } = require('./utils.js');
-let { hash, codeVersion, loadDays, threadEvents, threadDays } = require('./model.js');
+let { hash, codeVersion, loadDays, threadEvents, threadDays, isEmptyThread } = require('./model.js');
 
 const VERSION = codeVersion(__filename);
 
@@ -57,7 +57,7 @@ function renderTxt(ctx) {
     }
   }
 
-  fs.writeFileSync(path.join(roomDir, 'index.html'), makeIndex(room, [...months.keys()], structure.threads), 'utf8');
+  fs.writeFileSync(path.join(roomDir, 'index.html'), makeIndex(room, [...months.keys()], structure.threads.filter(t => !isEmptyThread(t))), 'utf8');
 }
 
 function renderMonth(days, full) {
@@ -74,13 +74,13 @@ function renderMonth(days, full) {
         contents.push(`    [${pluralize(count, 'new message')} in thread from ${thread.day}, see threads/${thread.slug}.txt]\n\n`);
       }
       if (event.thread != null) {
-        if (event.thread.root == null && event.isFirstReply) {
+        if (event.thread.root == null && event.isFirstReply && !isEmptyThread(event.thread)) {
           contents.push(renderThreadSummary(event.thread, '[thread on a message which was not logged]'));
         }
         continue;
       }
       contents.push(renderEvent(event));
-      if (event.threadRootOf != null) {
+      if (event.threadRootOf != null && !isEmptyThread(event.threadRootOf)) {
         contents.push(renderThreadSummary(event.threadRootOf, 'thread'));
       }
     }
