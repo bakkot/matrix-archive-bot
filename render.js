@@ -22,38 +22,33 @@ function checkSearchBundle() {
   }
 }
 
-(async () => {
-  checkSearchBundle();
+checkSearchBundle();
 
-  let roomsWithDays = rooms.map(({ room, historical }) => {
-    let jsonDir = path.join(historical ? historicalRoot : root, room);
-    return { room, historical, jsonDir, days: listDays(jsonDir).reverse() };
-  }).filter(x => x.days.length > 0);
+let roomsWithDays = rooms.map(({ room, historical }) => {
+  let jsonDir = path.join(historical ? historicalRoot : root, room);
+  return { room, historical, jsonDir, days: listDays(jsonDir).reverse() };
+}).filter(x => x.days.length > 0);
 
-  for (let { room, historical, jsonDir } of roomsWithDays) {
-    let sanitized = sanitizeRoomName(room);
-    let ctx = prepareRoom({
-      room,
-      historical,
-      jsonDir,
-      versions: { txt: txt.VERSION, sql: sql.VERSION, html: html.VERSION },
-      outputsExist: {
-        txt: fs.existsSync(txt.plaintextDir(sanitized)),
-        sql: fs.existsSync(sql.dbPath(sanitized)),
-        html: fs.existsSync(html.roomDocsDir(sanitized)),
-      },
-    });
-    if (ctx == null) {
-      continue;
-    }
-    txt.renderTxt(ctx);
-    sql.renderSql(ctx);
-    await html.renderHtml(ctx, roomsWithDays);
-    ctx.save();
+for (let { room, historical, jsonDir } of roomsWithDays) {
+  let sanitized = sanitizeRoomName(room);
+  let ctx = prepareRoom({
+    room,
+    historical,
+    jsonDir,
+    versions: { txt: txt.VERSION, sql: sql.VERSION, html: html.VERSION },
+    outputsExist: {
+      txt: fs.existsSync(txt.plaintextDir(sanitized)),
+      sql: fs.existsSync(sql.dbPath(sanitized)),
+      html: fs.existsSync(html.roomDocsDir(sanitized)),
+    },
+  });
+  if (ctx == null) {
+    continue;
   }
+  txt.renderTxt(ctx);
+  sql.renderSql(ctx);
+  html.renderHtml(ctx, roomsWithDays);
+  ctx.save();
+}
 
-  html.renderGlobal(roomsWithDays);
-})().catch(e => {
-  console.error(e);
-  process.exit(1);
-});
+html.renderGlobal(roomsWithDays);

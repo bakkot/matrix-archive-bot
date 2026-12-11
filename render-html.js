@@ -4,8 +4,7 @@ let fs = require('fs');
 let path = require('path');
 
 let crc = require('crc-32');
-let { JSDOM } = require('jsdom');
-let linkify = require('linkifyjs/html');
+let parse5 = require('parse5');
 
 let { sanitizeRoomName, shortSenderName, pluralize } = require('./utils.js');
 let { hash, codeVersion, loadDays, threadEvents, threadDays } = require('./model.js');
@@ -20,7 +19,7 @@ function roomDocsDir(sanitized) {
   return path.join('logs', 'docs', sanitized);
 }
 
-async function renderHtml(ctx, roomsWithDays) {
+function renderHtml(ctx, roomsWithDays) {
   let { room, structure, oldSigs, newSigs } = ctx;
   let roomDir = roomDocsDir(ctx.sanitized);
   fs.mkdirSync(roomDir, { recursive: true });
@@ -77,12 +76,6 @@ async function renderHtml(ctx, roomsWithDays) {
   }
   for (let page of toDo) {
     let html = page.render(loadDays(ctx, page.days));
-    if (!ctx.isIrc) {
-      // don't postprocess IRC logs
-      html = postprocessHTML(html);
-      // jsdom only frees a closed window's memory on a later turn of the event loop, so we need to yield or we'll run out of memory
-      await new Promise(resolve => setImmediate(resolve));
-    }
     fs.writeFileSync(page.file, html, 'utf8');
   }
   if (toDo.length > 0) {
@@ -124,33 +117,6 @@ function cpr(inDir, outDir) {
       fs.copyFileSync(inFile, outFile);
     }
   }
-}
-
-function postprocessHTML(html) {
-  // this is kind of slow, but extremely convenient
-  let dom = new JSDOM(html);
-  let document = dom.window.document;
-
-  // fix up mx-reply header, pending a better solution
-  for (let mx of document.querySelectorAll('mx-reply > blockquote')) {
-    for (let i = 0; i < 3; ++i) {
-      let a = mx.firstElementChild;
-      a.remove();
-    }
-  }
-
-  // replace matrix.to username links with colored spans
-  let unameLinks = [...document.querySelectorAll('a')].filter((l) => l.href.startsWith('https://matrix.to/#/@'));
-  for (let link of unameLinks) {
-    let uname = link.textContent;
-    let s = document.createElement('span');
-    s.append(...link.childNodes);
-    s.className = getNickClass(uname);
-    link.replaceWith(s);
-  }
-  let result = dom.serialize();
-  dom.window.close(); // attempt to reclaim memory from jsdom
-  return result;
 }
 
 // `depth` is how many directories below the root of the site the page is
@@ -445,16 +411,132 @@ function renderName(senderName, senderId, msgtype) {
 }
 
 function renderContents(content) {
-  let contents = content.format === 'org.matrix.custom.html'
-    ? content.formatted_body
-    : escapeForHtml(content.body);
-  return linkify(contents, {
-    className: '',
-    ignoreTags: ['pre'],
-    validate: {
-      email: false,
-    },
+  if (content.format === 'org.matrix.custom.html') {
+    return renderMessageHtml(content.formatted_body);
+  }
+  return linkifyText(content.body).map(p => p.href == null
+    ? escapeForHtml(p.text)
+    : `<a href="${escapeForHtml(p.href)}">${escapeForHtml(p.text)}</a>`
+  ).join('');
+}
+
+// URLs with a scheme, plus scheme-less ones which start with `www.` or have one of a few common TLDs
+// we don't link every TLD, since in these rooms things like `Object.is` or `build.sh` are usually code rather than domains
+const LINKED_TLDS = 'com|org|net|edu|gov|io|dev|app|ca|ch|de|es|eu|fi|fr|fyi|jp|nl|nu|uk';
+const URL_PATTERN = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_])(?:https?|ftp):\/\/[^\s<>"\/][^\s<>"]*` +
+  String.raw`|(?<![\p{L}\p{N}_.@\/:=%\\-])(?:www\.[\p{L}\p{N}]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:${LINKED_TLDS})(?![\p{L}\p{N}_-]))[^\s<>"]*`,
+  'giu'
+);
+const TRAILING_PUNCTUATION = /[.,:;!?*_~'`]$/;
+const BRACKETS = { ')': '(', ']': '[', '}': '{' };
+
+// splits text into pieces, each of which is either plain text or a link (i.e. has an `href`)
+function linkifyText(text) {
+  let pieces = [];
+  let end = 0;
+  for (let match of text.matchAll(URL_PATTERN)) {
+    let url = trimUrl(match[0]);
+    let host = url.replace(/^[a-z]+:\/\//i, '').split('/')[0];
+    if (!/[\p{L}\p{N}\p{S}]/u.test(host)) {
+      // e.g. a bare `http://` followed by punctuation
+      continue;
+    }
+    if (match.index > end) {
+      pieces.push({ text: text.slice(end, match.index) });
+    }
+    pieces.push({ text: url, href: /^(https?|ftp):/i.test(url) ? url : 'http://' + url });
+    end = match.index + url.length;
+  }
+  if (end < text.length) {
+    pieces.push({ text: text.slice(end) });
+  }
+  return pieces;
+}
+
+// drop trailing punctuation, which is more likely to be part of the surrounding sentence, and unbalanced closing brackets
+function trimUrl(url) {
+  while (true) {
+    let last = url[url.length - 1];
+    if (TRAILING_PUNCTUATION.test(last)) {
+      url = url.slice(0, -1);
+    } else if (BRACKETS[last] != null && count(url, BRACKETS[last]) < count(url, last)) {
+      url = url.slice(0, -1);
+    } else {
+      return url;
+    }
+  }
+}
+
+function count(str, char) {
+  return str.split(char).length - 1;
+}
+
+const MATRIX_USER_LINK = 'https://matrix.to/#/@';
+const MSG_CELL = parse5.defaultTreeAdapter.createElement('td', parse5.html.NS.HTML, []);
+
+// don't add links inside these
+const NO_LINKIFY = new Set(['a', 'pre', 'script', 'style', 'textarea', 'title']);
+
+// parsing as the contents of a table cell also ensures the result is balanced, so a message can't break the surrounding page structure
+function renderMessageHtml(html) {
+  let fragment = parse5.parseFragment(MSG_CELL, html);
+  walk(fragment, node => {
+    if (node.nodeName === 'mx-reply') {
+      // the reply fallback's blockquote starts with "In reply to", a link to the sender, and a <br>; drop those
+      for (let blockquote of node.childNodes.filter(c => c.nodeName === 'blockquote')) {
+        let elements = blockquote.childNodes.filter(c => c.tagName != null).slice(0, 3);
+        blockquote.childNodes = blockquote.childNodes.filter(c => !elements.includes(c));
+      }
+    } else if (node.nodeName === 'a' && getAttr(node, 'href')?.trim().startsWith(MATRIX_USER_LINK)) {
+      // replace links to users with spans colored like their name
+      node.nodeName = node.tagName = 'span';
+      node.attrs = [{ name: 'class', value: getNickClass(textContent(node)) }];
+      return false;
+    }
+    if (NO_LINKIFY.has(node.nodeName)) {
+      return false;
+    }
+    if (node.childNodes?.some(c => c.nodeName === '#text')) {
+      node.childNodes = node.childNodes.flatMap(c => c.nodeName === '#text' ? linkifyTextNode(c) : [c]);
+    }
   });
+  return parse5.serialize(fragment);
+}
+
+function linkifyTextNode(textNode) {
+  let pieces = linkifyText(textNode.value);
+  if (pieces.length === 1 && pieces[0].href == null) {
+    return [textNode];
+  }
+  let adapter = parse5.defaultTreeAdapter;
+  return pieces.map(p => {
+    if (p.href == null) {
+      return { nodeName: '#text', value: p.text, parentNode: textNode.parentNode };
+    }
+    let a = adapter.createElement('a', parse5.html.NS.HTML, [{ name: 'href', value: p.href }]);
+    adapter.insertText(a, p.text);
+    a.parentNode = textNode.parentNode;
+    return a;
+  });
+}
+
+// calls `fn` on each node in the tree, skipping the descendants of nodes for which it returns `false`
+function walk(node, fn) {
+  if (fn(node) === false) {
+    return;
+  }
+  for (let child of node.childNodes ?? []) {
+    walk(child, fn);
+  }
+}
+
+function getAttr(node, name) {
+  return node.attrs.find(a => a.name === name)?.value;
+}
+
+function textContent(node) {
+  return node.nodeName === '#text' ? node.value : (node.childNodes ?? []).map(textContent).join('');
 }
 
 // a one-line plain-text version of a message, for thread activity lines
