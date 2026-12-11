@@ -108,7 +108,7 @@ addEventListener('DOMContentLoaded', () => {
   });
 
   function search() {
-    let suffix = query.value.trim() == '' ? '' : `?q=${query.value.trim()}`;
+    let suffix = query.value.trim() == '' ? '' : `?q=${encodeURIComponent(query.value.trim())}`;
     location = `${query.dataset.searchUrl}${suffix}`;
   }
 });

@@ -7,7 +7,7 @@ let root = path.join(__dirname, 'logs', 'json');
 let historicalRoot = path.join(__dirname, 'logs', 'historical-json');
 
 let rooms = [
-  ...fs.readdirSync(root).filter(r => !r.startsWith('.')).sort().map(room => ({ historical: false, room })),
+  ...fs.existsSync(root) ? fs.readdirSync(root).filter(r => !r.startsWith('.')).sort().map(room => ({ historical: false, room })) : [],
   ...fs.existsSync(historicalRoot) ? fs.readdirSync(historicalRoot).filter(r => !r.startsWith('.')).sort().map(room => ({ historical: true, room })) : [],
 ];
 
@@ -32,10 +32,22 @@ function isDeleted(event) {
   return event.content?.msgtype == null;
 }
 
+// the content of a message we know how to display; anyone can send anything, so this is checked before storing a message or applying an edit
+function isValidContent(content) {
+  return (content?.msgtype === 'm.text' || content?.msgtype === 'm.emote')
+    && typeof content.body === 'string'
+    && (content.formatted_body == null || typeof content.formatted_body === 'string');
+}
+
+// returns whether `replacer` is an edit of `target`, in which case it shouldn't be displayed separately
+// the edit is only applied if it's valid, since otherwise anyone could edit anyone else's messages
 function applyEdit(target, replacer) {
   let newContent = replacer.content['m.new_content'];
   if (newContent == null) {
     return false;
+  }
+  if (replacer.senderId !== target.senderId || !isValidContent(newContent)) {
+    return true;
   }
   // m.new_content does not include the relation of the original message (e.g. that it's part of a thread), so preserve that
   let oldRelation = target.content?.['m.relates_to'];
@@ -92,6 +104,7 @@ module.exports = {
   isIrcRoom,
   applyModifications,
   applyEdit,
+  isValidContent,
   listDays,
   isDeleted,
   shortSenderName,

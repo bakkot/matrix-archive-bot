@@ -9,11 +9,14 @@ import fs from 'fs';
 import { inspect } from 'util';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isValidContent } from './utils.js';
 
 let __dirname = path.dirname(fileURLToPath(import.meta.url));
 let logDir = path.join(__dirname, 'logs', 'json');
 
 let lastSeenFilename = 'last-seen-event.txt';
+// different rooms can map to the same directory (e.g. if they have the same name), so each directory records which room it's for
+let roomIdFilename = 'room-id.txt';
 
 let creds = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'credentials.json'), 'utf8'));
 
@@ -101,7 +104,10 @@ const REACTIONS_DIR = 'reactions';
         return;
       }
 
-      let name = state.find(e => e.type === 'm.room.name')?.content.name ?? 'UNKNOWN';
+      let name = state.find(e => e.type === 'm.room.name')?.content?.name;
+      if (typeof name !== 'string') {
+        name = 'UNKNOWN';
+      }
       console.log(`looking at ${name}`);
 
       let createEvent = state.find(e => e.type === 'm.room.create');
@@ -133,10 +139,9 @@ const REACTIONS_DIR = 'reactions';
 
   // update logs for all rooms
   // massive parallelism here is fine because `api()` is self-limiting
-  await Promise.all(allNonSpaceRooms.map(async ({ roomId, name, historyEventId }) => {
+  await Promise.all(assignDirectories(allNonSpaceRooms).map(async ({ roomId, name, historyEventId, roomDir }) => {
     console.log(`fetching messages for ${name}`);
 
-    let roomDir = path.join(logDir, sanitizeName(name));
     let reactionsDir = path.join(roomDir, REACTIONS_DIR);
     fs.mkdirSync(reactionsDir, { recursive: true });
     let lastSeenFile = path.join(roomDir, lastSeenFilename);
@@ -204,7 +209,7 @@ const REACTIONS_DIR = 'reactions';
         }
         if (event.type === 'm.room.message') {
           let content = event.content;
-          if (content.msgtype === 'm.text' || content.msgtype === 'm.emote') {
+          if (isValidContent(content)) {
             await ensureNameMap();
             messages.push({
               content,
@@ -260,7 +265,7 @@ const REACTIONS_DIR = 'reactions';
     function resolveMemberEvent(event) {
       if (!nameMap.has(event.state_key)) {
         nameMap.set(event.state_key, memberMessageToDisplayname(event));
-      } else if (event.content?.displayname != null) {
+      } else if (typeof event.content?.displayname === 'string') {
         nameMap.set(event.state_key, event.content.displayname);
       }
     }
@@ -342,11 +347,55 @@ const REACTIONS_DIR = 'reactions';
 });
 
 function guessName(senderId) {
-  return senderId.match(/@([^:]+):/)[1];
+  return senderId.match(/@([^:]+):/)?.[1] ?? senderId;
 }
 
 function memberMessageToDisplayname(m) {
-  return m.content?.displayname ?? guessName(m.state_key);
+  let name = m.content?.displayname;
+  return typeof name === 'string' ? name : guessName(m.state_key);
+}
+
+// returns the rooms which have a directory to log to, with that directory as `roomDir`
+// a directory belongs to whichever room first logged to it; other rooms which would use it are skipped
+function assignDirectories(rooms) {
+  let byDir = new Map();
+  for (let room of rooms) {
+    let dirName = sanitizeName(room.name);
+    if (dirName === '' || dirName.startsWith('.')) {
+      console.error(`skipping room ${room.roomId}: its name ${JSON.stringify(room.name)} can't be used as a directory name`);
+      continue;
+    }
+    if (!byDir.has(dirName)) {
+      byDir.set(dirName, []);
+    }
+    byDir.get(dirName).push(room);
+  }
+
+  let assigned = [];
+  for (let [dirName, candidates] of byDir) {
+    let roomDir = path.join(logDir, dirName);
+    let roomIdFile = path.join(roomDir, roomIdFilename);
+    let owner = fs.existsSync(roomIdFile) ? fs.readFileSync(roomIdFile, 'utf8').trim() : null;
+    let chosen = owner != null
+      ? candidates.find(c => c.roomId === owner)
+      : candidates.length === 1 ? candidates[0] : null;
+    for (let room of candidates) {
+      if (room !== chosen) {
+        let reason = owner != null
+          ? `which belongs to ${owner} (delete ${roomIdFilename} there to change that)`
+          : `as would ${candidates.filter(c => c !== room).map(c => c.roomId).join(', ')}`;
+        console.error(`skipping room ${room.roomId}: it would log to ${dirName}, ${reason}`);
+      }
+    }
+    if (chosen != null) {
+      fs.mkdirSync(roomDir, { recursive: true });
+      if (owner == null) {
+        fs.writeFileSync(roomIdFile, chosen.roomId, 'utf8');
+      }
+      assigned.push({ ...chosen, roomDir });
+    }
+  }
+  return assigned;
 }
 
 async function getMembers(roomId, room, at) {

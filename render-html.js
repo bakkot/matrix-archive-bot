@@ -406,7 +406,7 @@ function renderEvent(event, id, extra = '') {
 }
 
 function renderName(senderName, senderId, msgtype) {
-  let name = `<span class="nick ${getNickClass(senderName)}" title=${escapeForHtml(senderId)}>${escapeForHtml(senderName)}</span>`;
+  let name = `<span class="nick ${getNickClass(senderName)}" title="${escapeForHtml(senderId)}">${escapeForHtml(senderName)}</span>`;
   return msgtype === 'm.emote' ? name : `&lt;${name}&gt;`;
 }
 
