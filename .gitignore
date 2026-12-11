@@ -4,3 +4,4 @@ logs/
 resources/search-js/
 sql/
 sql-split/
+state/

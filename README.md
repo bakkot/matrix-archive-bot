@@ -20,9 +20,17 @@ Create a file in this directory named `credentials.json` which has JSON with you
 
 `npm run render` will generate HTML files from any existing JSON logs and put them in the `docs` directory, suitable for use with Github Pages. This does not hit the network.
 
-## Regenerating rendered HTML
+## Incremental rendering
 
-`render` will mostly avoid regenerating old pages. If for some reason you want to forcibly regenerate the HTML, you can do `rm -rf logs/docs && node render-html.js`.
+`render` is designed to be run frequently, and only reads and regenerates things which have changed. It keeps an index of the logs in `state/`; see `model.js` for details. The index notices changes to the rendering code, so you shouldn't need to force anything to be regenerated, but if you want to, delete `state/` (and whichever outputs you want rebuilt from scratch) and re-run `npm run render`.
+
+## Threads
+
+Messages in threads are stored alongside every other message in the per-day JSON files; the thread structure is reconstructed from their `m.relates_to` at render time. Each thread gets its own page at `ROOM/threads/YYYY-MM-DD-NN`, where the date is the date of the thread's root message and `NN` counts the threads rooted on that day, in order of their first reply. Thread replies are not displayed on the per-day pages, and the root gets a link to the thread. Replies still count towards the per-day pages' `#L` permalink numbering, and a link to a reply's `#L` anchor on a day page (such as one made before threads were displayed separately) redirects to that reply on the thread page. On days with replies to threads whose root is on an earlier day, a "thread activity" line at the time of the first such reply links to them. `ROOM/threads/` lists all of a room's threads; the root messages shown there and in the thread activity lines are cached in `state/`. Plaintext logs work the same way, with threads in `plaintext/threads/`.
+
+## Reactions
+
+Reactions are stored in `logs/json/ROOM/reactions/YYYY-MM-DD.json`, along with redactions (which is how reactions get removed). They are not yet rendered.
 
 The list of rooms is loaded from a dynamically generated script, rather than being hardcoded into pages, so there's no need to regenerate just because you've added a new room.
 
@@ -40,9 +48,9 @@ Turns out, @phiresky has [solved the latter problem](https://phiresky.github.io/
 
 So we get full-text search by reducing the problem to querying a SQL database with [FTS5](https://www.sqlite.org/fts5.html). Along with the HTML output, we build and host one SQL database per channel, split into one-megabyte chunks (to make the git diffs more manageable).
 
-The databases are intialized by running `node scripts/make-dbs.js`. After that, `npm run render` will keep it up to date.
+`npm run render` creates the databases if they don't exist, and keeps them up to date. Any change to `render-sql.js` (including the schema) causes the databases to be rebuilt from scratch on the next run, as does a missing `state/`.
 
-The first time you build this, or if you modify `scripts/search.js`, you'll need to run `npm build-search-script`. That uses webpack, which is pretty slow. If I could figure out how to get esbuild to include wasm resources, I'd use esbuild instead and have it run as part of `render`, but as it is I don't want to add the overhead required to run webpack to rebuild a script which never changes.
+The first time you build this, or if you modify `scripts/search.js`, you'll need to run `npm run build-search-script`; `npm run render` refuses to run if the built script is missing or older than its source. (The script sets `NODE_OPTIONS=--openssl-legacy-provider`, which the old version of webpack used here needs on recent versions of node.) That uses webpack, which is pretty slow. If I could figure out how to get esbuild to include wasm resources, I'd use esbuild instead and have it run as part of `render`, but as it is I don't want to add the overhead required to run webpack to rebuild a script which never changes.
 
 The `sqlite`, `sqlite3`, and `sql.js-httpvfs` dependencies are only used for search. You can skip them if you're not going to make the pages searchable.
 
@@ -50,4 +58,4 @@ Note that I'm using [a fork](https://github.com/phiresky/sql.js-httpvfs/pull/20)
 
 ## TODO
 
-This bot only supports basic messages for now. Images, reactions, etc are not logged. Also, redactions show up as multiple messages.
+This bot only supports basic messages for now. Images etc are not logged, and reactions are logged but not displayed. Also, redactions show up as multiple messages.

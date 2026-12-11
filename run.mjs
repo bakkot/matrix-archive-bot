@@ -1,5 +1,5 @@
 // API docs:
-// https://matrix.org/docs/spec/client_server/latest
+// https://spec.matrix.org/latest/client-server-api/
 
 // it would be nice to use matrix-js-sdk
 // but it is not really designed for this use case
@@ -43,7 +43,7 @@ function unlock() {
 async function api(path) {
   await lock();
   try {
-    return (await fetch('https://matrix.org/_matrix/client/r0/' + path, {
+    return (await fetch('https://matrix.org/_matrix/client/v3/' + path, {
       headers: {
         'Authorization': `Bearer ${creds.accessToken}`,
       },
@@ -54,7 +54,11 @@ async function api(path) {
   }
 }
 
-const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"lazy_load_members":true}`;
+const MESSAGE_AND_MEMBER_FILTER = encodeURIComponent(`{"types":["m.room.message","m.room.member","m.reaction","m.room.redaction"],"lazy_load_members":true}`);
+
+// reactions, and redactions (which are how reactions are removed), are stored in this subdirectory of the room's directory
+// we store all redactions, not just those of reactions, since we can't tell what's being redacted without looking it up
+const REACTIONS_DIR = 'reactions';
 
 (async () => {
   fs.mkdirSync(logDir, { recursive: true });
@@ -66,7 +70,7 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
   }
   let excluded = new Set(config.excluded ?? []);
 
-  // https://matrix.org/docs/spec/client_server/latest#get-matrix-client-r0-joined-rooms
+  // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3joined_rooms
   let { joined_rooms } = await api('joined_rooms');
 
   let seen = new Set;
@@ -82,7 +86,7 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
         return;
       }
       seen.add(roomId);
-      // https://matrix.org/docs/spec/client_server/latest#get-matrix-client-r0-rooms-roomid-state
+      // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3roomsroomidstate
       let state = await api(`rooms/${roomId}/state`);
       if (state == null) {
         console.log(`could not fetch state for ${roomId}`);
@@ -133,7 +137,8 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
     console.log(`fetching messages for ${name}`);
 
     let roomDir = path.join(logDir, sanitizeName(name));
-    fs.mkdirSync(roomDir, { recursive: true });
+    let reactionsDir = path.join(roomDir, REACTIONS_DIR);
+    fs.mkdirSync(reactionsDir, { recursive: true });
     let lastSeenFile = path.join(roomDir, lastSeenFilename);
     let lastSeenId = historyEventId;
 
@@ -173,7 +178,7 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
 
       // we just need the context to get a pagination token
       // but since we're doing a query anyway, might as well check for new messages while we're at it
-      // https://matrix.org/docs/spec/client_server/latest#get-matrix-client-r0-rooms-roomid-context-eventid
+      // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3roomsroomidcontexteventid
       context = await api(`rooms/${roomId}/context/${lastSeenId}?limit=${contextLimit}&filter=${MESSAGE_AND_MEMBER_FILTER}`);
       if (context.errcode) {
         console.log(context);
@@ -187,21 +192,51 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
 
     let nameMap = null;
     let messages = [];
+    let reactions = [];
 
     async function addEvents(events) {
       for (let [index, event] of events.entries()) {
-        // TODO save reactions etc also
+        async function ensureNameMap() {
+          if (nameMap == null) {
+            nameMap = await getMembers(roomId, name, lastPaginationToken) ?? new Map;
+            resolveMemberEvents(events.slice(0, index));
+          }
+        }
         if (event.type === 'm.room.message') {
           let content = event.content;
           if (content.msgtype === 'm.text' || content.msgtype === 'm.emote') {
-            if (nameMap == null) {
-              nameMap = await getMembers(roomId, name, lastPaginationToken) ?? new Map;
-              resolveMemberEvents(events.slice(0, index));
-            }
+            await ensureNameMap();
             messages.push({
               content,
               ts: event.origin_server_ts,
               senderName: nameMap.get(event.sender) ?? guessName(event.sender),
+              senderId: event.sender,
+              id: event.event_id,
+            });
+          }
+        } else if (event.type === 'm.reaction') {
+          let relation = event.content?.['m.relates_to'];
+          if (relation?.rel_type === 'm.annotation' && relation.event_id != null) {
+            await ensureNameMap();
+            reactions.push({
+              type: event.type,
+              key: relation.key,
+              relatesTo: relation.event_id,
+              ts: event.origin_server_ts,
+              senderName: nameMap.get(event.sender) ?? guessName(event.sender),
+              senderId: event.sender,
+              id: event.event_id,
+            });
+          }
+          // otherwise it has already been redacted, so there's nothing to save
+        } else if (event.type === 'm.room.redaction') {
+          // `redacts` moved into `content` in room version 11
+          let redacts = event.content?.redacts ?? event.redacts;
+          if (redacts != null) {
+            reactions.push({
+              type: event.type,
+              redacts,
+              ts: event.origin_server_ts,
               senderId: event.sender,
               id: event.event_id,
             });
@@ -218,6 +253,7 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
       if (events.length > 0) {
         latestEventId = events[events.length - 1].event_id;
         saveDays(roomDir, messages);
+        saveDays(reactionsDir, reactions);
       }
     }
 
@@ -238,7 +274,7 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
     }
 
 
-    if (context.events_after.some(e => e.type === 'm.room.message')) {
+    if (context.events_after.some(e => e.type === 'm.room.message' || e.type === 'm.reaction')) {
       // the token we have requires us to reconcile with events_before and the context event
       // so we can't rely on the logic in addEvents to handle this for us
       try {
@@ -281,7 +317,7 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
     while (hasMore) {
       console.log('fetching next page...');
       let limit = 100;
-      // https://matrix.org/docs/spec/client_server/latest#get-matrix-client-r0-rooms-roomid-messages
+      // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3roomsroomidmessages
       let res = await api(`rooms/${roomId}/messages?dir=f&limit=${limit}&from=${nextPaginationToken}&filter=${MESSAGE_AND_MEMBER_FILTER}`);
       hasMore = res.end != null && (nextPaginationToken !== res.end);
       lastPaginationToken = res.start;
@@ -294,6 +330,7 @@ const MESSAGE_AND_MEMBER_FILTER = `{"types":["m.room.message","m.room.member"],"
     }
 
     saveDays(roomDir, messages, true);
+    saveDays(reactionsDir, reactions, true);
 
     if (!hasOldId || lastSeenId !== latestEventId) {
       fs.writeFileSync(lastSeenFile, latestEventId, 'utf8');
@@ -313,7 +350,7 @@ function memberMessageToDisplayname(m) {
 }
 
 async function getMembers(roomId, room, at) {
-  // https://matrix.org/docs/spec/client_server/latest#get-matrix-client-r0-rooms-roomid-members
+  // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3roomsroomidmembers
   let res = await api(`rooms/${roomId}/members?membership=join&at=${at}`);
   if (res.errcode) {
     throw new Error(`failed to get members for room ${room}: ${JSON.stringify(res)}`);

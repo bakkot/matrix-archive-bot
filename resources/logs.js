@@ -40,6 +40,11 @@ function highlightLinked() {
     }
   } else if (hash.length > 0) {
     let target = document.getElementById(hash);
+    if (target?.dataset.threadHref) {
+      // this message is a thread reply, which is displayed on its thread's page
+      location.replace(target.dataset.threadHref);
+      return;
+    }
     if (target) {
       target.classList.add('highlight');
     }
@@ -52,6 +57,11 @@ addEventListener('hashchange', highlightLinked);
 
 addEventListener('click', e => {
   if (e.target.classList.contains('ts')) {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey) {
+      // let the browser handle opening in a new tab/window, downloading, etc
+      // (shift is used for selecting ranges)
+      return;
+    }
     e.preventDefault();
     let href = e.target.href;
 
@@ -99,6 +109,6 @@ addEventListener('DOMContentLoaded', () => {
 
   function search() {
     let suffix = query.value.trim() == '' ? '' : `?q=${query.value.trim()}`;
-    location = `./search${suffix}`;
+    location = `${query.dataset.searchUrl}${suffix}`;
   }
 });

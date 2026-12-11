@@ -106,11 +106,12 @@ a {
 p {
   margin: 0px;
 }
-.ts {
+/* .ts is for permalinks, which logs.js handles specially; .thread-ts is for other things which look the same */
+.ts, .thread-ts {
   color: #777;
   text-decoration: none;
 }
-.ts:hover {
+.ts:hover, a.thread-ts:hover {
   text-decoration: underline;
 }
 .ts-cell {
@@ -140,6 +141,22 @@ p {
 }
 .highlight {
   background-color: #fffbdd;
+}
+.thread-summary .msg-cell {
+  padding-bottom: .3em;
+  font-size: 90%;
+}
+.thread-summary a {
+  color: #777;
+}
+.day-divider td {
+  text-align: center;
+  color: #777;
+  padding-top: .6em;
+}
+.thread-tag {
+  color: #777;
+  font-size: 90%;
 }
 
 
@@ -208,4 +225,30 @@ blockquote {
 }
 #search-output tr {
   border-bottom: 1px dashed #777;
+}
+.thread-snippet {
+  color: #777;
+  margin-left: .5em;
+}
+.thread-meta {
+  color: #777;
+  font-size: 90%;
+  margin-top: .1em;
+}
+.thread-meta a {
+  color: inherit;
+}
+.ts-col {
+  width: 6ex;
+}
+.nick-col {
+  width: 13ex;
+}
+.thread-index-entry .ts-cell {
+  white-space: nowrap;
+}
+.thread-index-entry td {
+  border-top: 1px solid #ddd;
+  padding-top: .3em;
+  padding-bottom: .3em;
 }

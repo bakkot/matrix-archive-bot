@@ -3,73 +3,134 @@
 let fs = require('fs');
 let path = require('path');
 
-let { root, historicalRoot, rooms, sanitizeRoomName } = require('./utils.js');
+let { shortSenderName, pluralize } = require('./utils.js');
+let { hash, codeVersion, loadDays, threadEvents, threadDays } = require('./model.js');
 
-for (let { room, historical } of rooms) {
-  let roomDir = path.join('logs', 'docs', sanitizeRoomName(room), 'plaintext');
+const VERSION = codeVersion(__filename);
+
+function plaintextDir(sanitized) {
+  return path.join('logs', 'docs', sanitized, 'plaintext');
+}
+
+function renderTxt(ctx) {
+  let { room, structure, oldSigs, newSigs } = ctx;
+  let roomDir = plaintextDir(ctx.sanitized);
   fs.mkdirSync(roomDir, { recursive: true });
-  let roomJsonDir = path.join(historical ? historicalRoot : root, room);
-  let days = fs
-    .readdirSync(roomJsonDir)
-    .filter(f => /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$/.test(f))
-    .map(d => d.replace(/\.json$/, ''))
-    .sort();
-  
-  if (days.length === 0) {
-    continue;
-  }
 
-  // gotta get `groupBy` added... https://github.com/tc39/proposal-array-filtering/issues/2#issuecomment-810594446
   let months = new Map();
-  for (let day of days) {
-    let month = day.substring(0, 7);
+  for (let day of structure.days) {
+    let month = day.day.substring(0, 7);
     if (!months.has(month)) {
       months.set(month, []);
     }
     months.get(month).push(day);
   }
-  fs.readdirSync(roomDir)
-    .filter(f => /^[0-9]{4}-[0-9]{2}\.txt$/.test(f))
-    .map(d => d.substring(0, 7))
-    .slice(0, -1) // always do at least the last month
-    .forEach(m => months.delete(m));
 
+  let toDo = [];
   for (let [month, days] of months) {
-    let contents = [];
-    for (let day of days) {
-      contents.push(`${contents.length === 0 ? '' : '\n'}${day}\n`);
-      let events = JSON.parse(fs.readFileSync(path.join(roomJsonDir, day + '.json'), 'utf8'));
-      for (let event of events) {
-        let { msgtype } = event.content;
-        if (msgtype == null) {
-          // message was deleted
-          continue;
-        }
-        if (msgtype !== 'm.text' && msgtype !== 'm.emote') {
-          throw new Error('unknown event message type ' + msgtype);
-        }
-
-        let date = new Date(event.ts);
-        let ts = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0') + ':' + date.getSeconds().toString().padStart(2, '0') + '.' + date.getMilliseconds().toString().padStart(4, '0');
-
-        let { senderName } = event;
-        let shortNameMatch = senderName.match(/(.*) \(@[^\):\s]+:[^\):\s]+\.[^\):\s]+\)$/);
-        if (shortNameMatch != null) {
-          senderName = shortNameMatch[1];
-        }
-        contents.push(`[${ts}] <${senderName}>\n${msgtype === 'm.emote' ? '/me ' : ''}${event.content.body}\n\n`);
-      }
+    let key = 'm:' + month;
+    newSigs.txt[key] = hash([VERSION, ...days.map(d => d.contentSig + d.activitySig)].join('|'));
+    if (oldSigs.txt[key] !== newSigs.txt[key]) {
+      toDo.push({ kind: 'month', month, days: days.map(d => d.day), structure: days });
     }
-    fs.writeFileSync(path.join(roomDir, month + '.txt'), contents.join(''), 'utf8');
+  }
+  for (let thread of structure.threads) {
+    let key = 't:' + thread.slug;
+    newSigs.txt[key] = hash([VERSION, thread.contentSig].join('|'));
+    if (oldSigs.txt[key] !== newSigs.txt[key]) {
+      toDo.push({ kind: 'thread', thread, days: threadDays(thread) });
+    }
+  }
+  if (toDo.length === 0) {
+    return;
   }
 
-  fs.writeFileSync(path.join(roomDir, 'index.html'), makeIndex(room, roomDir), 'utf8');
+  if (structure.threads.length > 0) {
+    fs.mkdirSync(path.join(roomDir, 'threads'), { recursive: true });
+  }
+  for (let item of toDo) {
+    let full = loadDays(ctx, item.days);
+    if (item.kind === 'month') {
+      fs.writeFileSync(path.join(roomDir, item.month + '.txt'), renderMonth(item.structure, full), 'utf8');
+    } else {
+      fs.writeFileSync(path.join(roomDir, 'threads', item.thread.slug + '.txt'), renderThread(room, item.thread, full), 'utf8');
+    }
+  }
+
+  fs.writeFileSync(path.join(roomDir, 'index.html'), makeIndex(room, [...months.keys()], structure.threads), 'utf8');
 }
 
-function makeIndex(room, roomDir) {
-  let months = fs.readdirSync(roomDir)
-    .filter(f => /^[0-9]{4}-[0-9]{2}\.txt$/.test(f));
+function renderMonth(days, full) {
+  let contents = [];
+  for (let { day, activity } of days) {
+    contents.push(`${contents.length === 0 ? '' : '\n'}${day}\n`);
+    let activityAt = new Map(activity.map(a => [a.first.dayIdx, a]));
+    for (let event of full.get(day)) {
+      if (event.hidden) {
+        continue;
+      }
+      if (activityAt.has(event.dayIdx)) {
+        let { thread, count } = activityAt.get(event.dayIdx);
+        contents.push(`    [${pluralize(count, 'new message')} in thread from ${thread.day}, see threads/${thread.slug}.txt]\n\n`);
+      }
+      if (event.thread != null) {
+        if (event.thread.root == null && event.isFirstReply) {
+          contents.push(renderThreadSummary(event.thread, '[thread on a message which was not logged]'));
+        }
+        continue;
+      }
+      contents.push(renderEvent(event));
+      if (event.threadRootOf != null) {
+        contents.push(renderThreadSummary(event.threadRootOf, 'thread'));
+      }
+    }
+  }
+  return contents.join('');
+}
 
+function renderThread(room, thread, full) {
+  let { root, replies } = threadEvents(thread, full);
+  let contents = [`Thread ${thread.slug} in ${room}\n`];
+  let lastDay = null;
+  if (root == null) {
+    contents.push(`\n[the message which started this thread was not logged]\n\n`);
+  } else {
+    lastDay = root.day;
+    contents.push(`\n${lastDay}\n`);
+    contents.push(renderEvent(root) || '[deleted]\n\n');
+  }
+  for (let reply of replies) {
+    if (reply.day !== lastDay) {
+      contents.push(`\n${reply.day}\n`);
+      lastDay = reply.day;
+    }
+    contents.push(renderEvent(reply));
+  }
+  return contents.join('');
+}
+
+function renderThreadSummary(thread, text) {
+  return `    [${text}: ${pluralize(thread.count, 'message')}, see threads/${thread.slug}.txt]\n\n`;
+}
+
+function renderEvent(event) {
+  let { msgtype } = event.content;
+  if (msgtype == null) {
+    // message was deleted
+    return '';
+  }
+  if (msgtype !== 'm.text' && msgtype !== 'm.emote') {
+    throw new Error('unknown event message type ' + msgtype);
+  }
+
+  let date = new Date(event.ts);
+  let ts = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0') + ':' + date.getSeconds().toString().padStart(2, '0') + '.' + date.getMilliseconds().toString().padStart(4, '0');
+
+  let senderName = shortSenderName(event.senderName);
+  return `[${ts}] <${senderName}>\n${msgtype === 'm.emote' ? '/me ' : ''}${event.content.body}\n\n`;
+}
+
+function makeIndex(room, months, threads) {
   return `<!doctype html>
 <head>
   <title>Logs for ${room}</title>
@@ -86,8 +147,19 @@ function makeIndex(room, roomDir) {
 <body>
   Logs for ${room}:
   <ul>
-  ${months.map(m => `<li><a href="${m}">${m}</a></li>`).join('\n')}
-  </ul>
+  ${months.map(m => `<li><a href="${m}.txt">${m}.txt</a></li>`).join('\n')}
+  </ul>${threads.length === 0 ? '' : `
+  Threads:
+  <ul>
+  ${threads.map(t => `<li><a href="threads/${t.slug}.txt">${t.slug}</a></li>`).join('\n')}
+  </ul>`}
 </body>
 `;
+}
+
+module.exports = { VERSION, renderTxt, plaintextDir };
+
+if (require.main === module) {
+  console.error('This is a module; run `npm run render` (i.e. `node render.js`) instead.');
+  process.exit(1);
 }

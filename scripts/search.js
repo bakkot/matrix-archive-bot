@@ -10,6 +10,11 @@ const workerUrl = new URL(
 const wasmUrl = new URL('sql.js-httpvfs/dist/sql-wasm.wasm', import.meta.url);
 
 async function load(configUrl) {
+  // this is called from the <head>, so we need to wait for the elements to exist
+  if (document.readyState === 'loading') {
+    await new Promise(res => addEventListener('DOMContentLoaded', res, { once: true }));
+  }
+
   let perPage = 30;
   let previousSearch = '';
   let nextOffset = 0;
@@ -151,7 +156,7 @@ function renderLine(line) {
 }
 
 
-function renderEvent({ sender: senderName, ts, idx, content }) {
+function renderEvent({ sender: senderName, ts, idx, content, thread, thread_role }) {
   // I am too lazy to do this the "right" way
   let date = new Date(ts);
   let year = '' + date.getUTCFullYear();
@@ -160,7 +165,10 @@ function renderEvent({ sender: senderName, ts, idx, content }) {
   let hours = ('' + date.getUTCHours()).padStart(2, '0');
   let minutes = ('' + date.getUTCMinutes()).padStart(2, '0');
   let full = date.toString();
-  let tsHtml = `<a class="ts" alt="${full}" href="${year}-${month}-${days}#L${idx}">${year}-${month}-${days}<br>${hours}:${minutes}</a>`;
+  let href = thread_role === 'reply'
+    ? `threads/${encodeURIComponent(thread)}#L${idx}`
+    : `${year}-${month}-${days}#L${idx}`;
+  let tsHtml = `<a class="ts" alt="${full}" href="${href}">${year}-${month}-${days}<br>${hours}:${minutes}</a>`;
   let shortNameMatch = senderName.match(/(.*) \(@[^\):\s]+:[^\):\s]+\.[^\):\s]+\)$/);
   if (shortNameMatch != null) {
     senderName = shortNameMatch[1];
@@ -168,7 +176,13 @@ function renderEvent({ sender: senderName, ts, idx, content }) {
   // todo handle /me
   let name = `&lt;<span class="nick ${getNickClass(senderName)}">${escapeForHtml(senderName)}</span>&gt;`;
   let paras = content.split(/[\n\r]+/);
-  return `<tr class="msg"><td class="ts-cell">${tsHtml}</td><td class="nick-cell"><div class="m-ov">${name}</div></td><td class="msg-cell">${paras.map(escapeForHtml).join('<br>')}</td></tr>`;
+  let threadTag = '';
+  if (thread_role === 'reply') {
+    threadTag = `<div class="thread-tag">in <a href="threads/${encodeURIComponent(thread)}">thread ${escapeForHtml(thread)}</a></div>`;
+  } else if (thread_role === 'root') {
+    threadTag = `<div class="thread-tag">started <a href="threads/${encodeURIComponent(thread)}">thread ${escapeForHtml(thread)}</a></div>`;
+  }
+  return `<tr class="msg"><td class="ts-cell">${tsHtml}</td><td class="nick-cell"><div class="m-ov">${name}</div></td><td class="msg-cell">${paras.map(escapeForHtml).join('<br>')}${threadTag}</td></tr>`;
 }
 
 function getNickClass(nick) {
