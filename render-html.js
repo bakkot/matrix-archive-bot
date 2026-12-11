@@ -418,8 +418,8 @@ function renderEvent(event, id, extra = '') {
   if (msgtype !== 'm.text' && msgtype !== 'm.emote') {
     throw new Error('unknown event message type ' + msgtype);
   }
-  let full = new Date(event.ts).toString();
-  let ts = `<a class="ts" href="#${id}" alt="${full}">${formatTime(event.ts)}</a>`;
+  let full = new Date(event.ts).toUTCString();
+  let ts = `<a class="ts" href="#${id}" title="${full}">${formatTime(event.ts)}</a>`;
   let name = renderName(shortSenderName(event.senderName), event.senderId, msgtype);
   return `<tr class="msg" id="${id}"><td class="ts-cell">${ts}</td><td class="nick-cell"><div class="m-ov">${name}</div></td><td class="msg-cell">${renderContents(event.content)}${extra}</td></tr>`;
 }

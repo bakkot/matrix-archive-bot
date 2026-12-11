@@ -163,11 +163,11 @@ function renderEvent({ sender: senderName, ts, idx, content, thread, thread_role
   let days = ('' + date.getUTCDate()).padStart(2, '0');
   let hours = ('' + date.getUTCHours()).padStart(2, '0');
   let minutes = ('' + date.getUTCMinutes()).padStart(2, '0');
-  let full = date.toString();
+  let full = date.toUTCString();
   let href = thread_role === 'reply'
     ? `threads/${encodeURIComponent(thread)}#L${idx}`
     : `${year}-${month}-${days}#L${idx}`;
-  let tsHtml = `<a class="ts" alt="${full}" href="${href}">${year}-${month}-${days}<br>${hours}:${minutes}</a>`;
+  let tsHtml = `<a class="ts" title="${full}" href="${href}">${year}-${month}-${days}<br>${hours}:${minutes}</a>`;
   let shortNameMatch = senderName.match(/(.*) \(@[^\):\s]+:[^\):\s]+\.[^\):\s]+\)$/);
   if (shortNameMatch != null) {
     senderName = shortNameMatch[1];

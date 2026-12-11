@@ -124,7 +124,7 @@ function renderEvent(event) {
   }
 
   let date = new Date(event.ts);
-  let ts = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0') + ':' + date.getSeconds().toString().padStart(2, '0') + '.' + date.getMilliseconds().toString().padStart(4, '0');
+  let ts = date.getUTCHours().toString().padStart(2, '0') + ':' + date.getUTCMinutes().toString().padStart(2, '0') + ':' + date.getUTCSeconds().toString().padStart(2, '0') + '.' + date.getUTCMilliseconds().toString().padStart(3, '0');
 
   let senderName = shortSenderName(event.senderName);
   return `[${ts}] <${senderName}>\n${msgtype === 'm.emote' ? '/me ' : ''}${event.content.body}\n\n`;
