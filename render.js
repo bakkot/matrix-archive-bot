@@ -1,6 +1,6 @@
 'use strict';
 
-// renders the JSON logs to HTML, plaintext, and search databases, only redoing work for things which have changed
+// renders the JSON logs to HTML, plaintext, and search indexes, only redoing work for things which have changed
 // see model.js for how that's tracked
 
 let fs = require('fs');
@@ -9,7 +9,7 @@ let path = require('path');
 let { root, historicalRoot, rooms, sanitizeRoomName, listDays } = require('./utils.js');
 let { prepareRoom } = require('./model.js');
 let txt = require('./render-txt.js');
-let sql = require('./render-sql.js');
+let search = require('./render-search.js');
 let html = require('./render-html.js');
 
 let roomsWithDays = rooms.map(({ room, historical }) => {
@@ -23,10 +23,10 @@ for (let { room, historical, jsonDir } of roomsWithDays) {
     room,
     historical,
     jsonDir,
-    versions: { txt: txt.VERSION, sql: sql.VERSION, html: html.VERSION },
+    versions: { txt: txt.VERSION, search: search.VERSION, html: html.VERSION },
     outputsExist: {
       txt: fs.existsSync(txt.plaintextDir(sanitized)),
-      sql: fs.existsSync(sql.dbPath(sanitized)),
+      search: search.outputExists(sanitized),
       html: fs.existsSync(html.roomDocsDir(sanitized)),
     },
   });
@@ -34,7 +34,7 @@ for (let { room, historical, jsonDir } of roomsWithDays) {
     continue;
   }
   txt.renderTxt(ctx);
-  sql.renderSql(ctx);
+  search.renderSearch(ctx);
   html.renderHtml(ctx, roomsWithDays);
   ctx.save();
 }

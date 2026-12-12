@@ -44,23 +44,9 @@ The list of rooms is loaded from a dynamically generated script, rather than bei
 
 ## Search
 
-A puzzle: how do you support full-text search for a site hosted on a static fileserver, like Github Pages?
+Search works on a static host through [updatable-static-search](https://github.com/bakkot/updatable-static-search). I used to use [phiresky's sql.js-httpvfs](https://phiresky.github.io/blog/2021/hosting-sqlite-databases-on-github-pages/), which is very clever but much heavier than actually necessary for this application.
 
-Answer: that sounds impossible.
-
-OK, here's another puzzle: how do you support _querying a SQL database_ for a site hosted on a static fileserver?
-
-Answer: that sounds even more impossible.
-
-Turns out, @phiresky has [solved the latter problem](https://phiresky.github.io/blog/2021/hosting-sqlite-databases-on-github-pages/). It's an absolute marvel. Go read that post. The underlying trick is [HTTP range requests](https://developer.mozilla.org/en-US/docs/Web/HTTP/Range_requests), which your server must support. (Github Pages does.)
-
-So we get full-text search by reducing the problem to querying a SQL database with [FTS5](https://www.sqlite.org/fts5.html). Along with the HTML output, we build and host one SQL database per channel, split into one-megabyte chunks (to make the git diffs more manageable).
-
-`npm run render` creates the databases if they don't exist, and keeps them up to date. Any change to `render-sql.js` (including the schema) causes the databases to be rebuilt from scratch on the next run, as does a missing `state/`.
-
-The `sql.js-httpvfs` and `esbuild` dependencies are only used for search.
-
-Note that I'm using [a fork](https://github.com/phiresky/sql.js-httpvfs/pull/20) of the original `sql.js-httpvfs` which has support for bailing out when you've requested too much data. The tarball for the fork is committed to this repo.
+Queries support words, `"phrases"`, prefixes (`decorat*`), `author:name` (matched against user IDs and display names, including partial names), and `after:`, `before:`, or `during:` with a date (`during:2024-03`).
 
 ## TODO
 

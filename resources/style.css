@@ -216,6 +216,21 @@ blockquote {
 #search-output .msg-cell {
   vertical-align: middle;
 }
+.search-help {
+  color: #777;
+  font-size: 90%;
+  margin-right: .5em;
+}
+.search-help code, #author-hint code {
+  color: #333;
+  background: #eee;
+  padding: 0 .25em;
+  border-radius: 3px;
+}
+#author-hint {
+  color: #777;
+  margin: 1em;
+}
 #load-more, #thinking {
   margin: 1em;
 }

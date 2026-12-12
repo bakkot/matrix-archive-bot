@@ -1,14 +1,9 @@
-/* this gets bundled by `buildSearchScript` in render-html.js, which puts sql.js-httpvfs's worker and wasm alongside it */
+/* this gets bundled by `buildSearchScript` in render-html.js */
 
-import { createDbWorker } from 'sql.js-httpvfs';
+import { SearchIndex, QueryError } from 'updatable-static-search/client';
 import { default as crc } from 'crc-32';
 
-// this script is loaded from pages at different depths, so find the worker and wasm relative to the script itself
-const scriptUrl = document.currentScript.src;
-const workerUrl = new URL('sqlite.worker.js', scriptUrl);
-const wasmUrl = new URL('sql-wasm.wasm', scriptUrl);
-
-async function load(configUrl) {
+async function load(indexUrl) {
   // this is called from the <head>, so we need to wait for the elements to exist
   if (document.readyState === 'loading') {
     await new Promise(res => addEventListener('DOMContentLoaded', res, { once: true }));
@@ -16,7 +11,7 @@ async function load(configUrl) {
 
   let perPage = 30;
   let previousSearch = '';
-  let nextOffset = 0;
+  let cursor = null;
 
   let query = document.getElementById('query');
   let loadMore = document.getElementById('load-more');
@@ -24,6 +19,7 @@ async function load(configUrl) {
   let errorOut = document.getElementById('error');
   let sort = document.getElementById('sort-order');
   let output = document.getElementById('search-output');
+  let authorHint = document.getElementById('author-hint');
 
   function more(isMore) {
     if (isMore) {
@@ -46,33 +42,33 @@ async function load(configUrl) {
   let lastSort = sort.value;
 
   function startSearch() {
-    search(query.value, 0);
+    search(query.value, false);
   }
 
-  let isMore = false;
-  async function search(query, offset) {
+  // this is opened at most once, and only once there's something to search for
+  let index = null;
+  // a search which is still running when another starts gets abandoned
+  let controller = null;
+  async function search(query, isContinuation) {
     query = query.trim();
     if (query === '') {
       return;
     }
+    controller?.abort();
+    let thisController = controller = new AbortController();
+    let { signal } = thisController;
     try {
-      if (query.length < 3) {
-        throw new Error('must be at least 3 characters');
-      }
-      let ftsQuery = toFtsQuery(query);
-      if (ftsQuery === '') {
-        throw new Error('must contain at least one letter or number');
-      }
-
       if (sort.value !== lastSort) {
-        offset = 0;
+        isContinuation = false;
         localStorage.setItem('sort-order', sort.value);
         lastSort = sort.value;
       }
 
-      if (offset === 0) {
+      if (!isContinuation) {
         output.innerHTML = '';
+        authorHint.style.display = 'none';
         previousSearch = query;
+        cursor = null;
         let currentUrl = new URL(location);
         currentUrl.searchParams.set('q', query);
         history.replaceState(null, '', currentUrl);
@@ -82,64 +78,82 @@ async function load(configUrl) {
       errorOut.style.display = 'none';
       more(false);
 
-      // we fetch an extra so we can tell if we're done
-      let cmd = `select * from search where search match '${ftsQuery.replace(/'/g, "''")}' order by rowid ${sort.value === 'newest' ? 'desc' : ''} limit ${perPage + 1} offset ${offset}`;
-
-      worker.worker.bytesRead = 0;
-      let page = await worker.db.query(cmd);
-
-      console.log('read total of ' + await worker.worker.bytesRead + ' bytes');
-
-      nextOffset = offset + perPage;
-
-      thinking.style.display = 'none';
-      isMore = page.length > perPage;
-      if (isMore) {
-        page.length = perPage;
+      if (index == null) {
+        index = SearchIndex.open(indexUrl.toString());
+        // let a later search try again
+        index.catch(() => {
+          index = null;
+        });
       }
-      more(isMore);
-      
-      if (page.length === 0 && offset === 0) {
+      let page = await (await index).search(query, { order: sort.value, limit: perPage, cursor, signal });
+      console.log(`search took ${page.stats.requests} requests, ${page.stats.bytes} bytes, ${Math.round(page.stats.ms)} ms`);
+
+      cursor = page.cursor;
+      thinking.style.display = 'none';
+      // a full page always has a cursor, so the next page may turn out to be empty
+      more(cursor != null);
+
+      if (page.results.length === 0 && !isContinuation) {
         output.innerHTML = 'no results';
       } else {
-        for (let result of page) {
+        for (let result of page.results) {
           output.append(renderLine(result));
         }
       }
-    } catch (e) {
-      console.error('query failed', e);
-      let { message } = e;
-      if (message.includes('request limit reached')) {
-        message = 'too many requests, try again?';
-      } else {
-        message = 'error: ' + message;
+      if (!isContinuation) {
+        // this doesn't hold up the results, and failing to show the hint isn't worth reporting
+        showAuthorHint(await index, query, signal).catch(() => {});
       }
-      errorOut.textContent = message;
+    } catch (e) {
+      if (signal.aborted) {
+        return;
+      }
+      if (!(e instanceof QueryError)) {
+        console.error('query failed', e);
+      }
+      errorOut.textContent = e instanceof QueryError ? e.message : 'error: ' + e.message;
       errorOut.style.display = '';
       thinking.style.display = 'none';
-      more(isMore);
+      // the continuation can be retried
+      more(isContinuation && cursor != null);
+    } finally {
+      if (controller === thisController) {
+        controller = null;
+      }
     }
   }
 
-  const worker = await createDbWorker(
-    [
-      {
-        // it's kind of a shame to add this network request instead of inlining
-        // but we're about to do many many requests anyway, so whatever
-        from: 'jsonconfig',
-        configUrl: configUrl + '?cb=' + Math.floor(Math.random() * 1e15).toString(32),
-      },
-    ],
-    workerUrl.toString(),
-    wasmUrl.toString(),
-    1024 * 512,
-  );
-  window.sqlWorker = worker;
+  // plain words only match message text, so if one of them is someone's name, point out how to search for their messages
+  async function showAuthorHint(index, query, signal) {
+    let names = new Set();
+    for (let [value, aliases] of await index.facetValues('author')) {
+      for (let name of [value, ...aliases]) {
+        names.add(name.toLowerCase());
+      }
+    }
+    if (signal.aborted) {
+      return;
+    }
+    let suggestions = [];
+    // parts of the query which are plain words: not "phrases", prefixes, or filters
+    for (let { 0: part, index: start } of query.matchAll(/"[^"]*"?\S*|\S+/g)) {
+      let name = part.replace(/^@/, '');
+      if (/^[^":*]+$/.test(name) && names.has(name.toLowerCase())) {
+        suggestions.push({ name, query: query.slice(0, start) + 'author:' + name + query.slice(start + part.length) });
+      }
+    }
+    if (suggestions.length === 0) {
+      return;
+    }
+    authorHint.innerHTML = 'To search for messages by someone, use <code>author:</code> as in '
+      + suggestions.map(s => `<a href="?q=${encodeURIComponent(s.query)}">${escapeForHtml(s.query)}</a>`).join(', ');
+    authorHint.style.display = '';
+  }
 
   document.getElementById('search-submit').addEventListener('click', startSearch);
 
   document.getElementById('load-more').addEventListener('click', () => {
-    search(previousSearch, nextOffset);
+    search(previousSearch, true);
   });
 
   let fromUrl = new URLSearchParams(location.search).get('q');
@@ -159,7 +173,8 @@ function renderLine(line) {
 }
 
 
-function renderEvent({ sender: senderName, ts, idx, content, thread, thread_role }) {
+function renderEvent({ ts, text, facets, payload }) {
+  let { n: senderName, i: idx, t: thread, r: thread_role, h: html, e: isEmote } = payload;
   // I am too lazy to do this the "right" way
   let date = new Date(ts);
   let year = '' + date.getUTCFullYear();
@@ -176,16 +191,19 @@ function renderEvent({ sender: senderName, ts, idx, content, thread, thread_role
   if (shortNameMatch != null) {
     senderName = shortNameMatch[1];
   }
-  // todo handle /me
-  let name = `&lt;<span class="nick ${getNickClass(senderName)}">${escapeForHtml(senderName)}</span>&gt;`;
-  let paras = content.split(/[\n\r]+/);
+  let name = `<span class="nick ${getNickClass(senderName)}" title="${escapeForHtml(facets.author[0])}">${escapeForHtml(senderName)}</span>`;
+  if (!isEmote) {
+    name = `&lt;${name}&gt;`;
+  }
+  // messages with formatting or links are rendered when building the index (see `docFor` in render-search.js)
+  let contents = html ?? text.split(/[\n\r]+/).map(escapeForHtml).join('<br>');
   let threadTag = '';
   if (thread_role === 'reply') {
     threadTag = `<div class="thread-tag">in <a href="threads/${encodeURIComponent(thread)}">thread ${escapeForHtml(thread)}</a></div>`;
   } else if (thread_role === 'root') {
     threadTag = `<div class="thread-tag">started <a href="threads/${encodeURIComponent(thread)}">thread ${escapeForHtml(thread)}</a></div>`;
   }
-  return `<tr class="msg"><td class="ts-cell">${tsHtml}</td><td class="nick-cell"><div class="m-ov">${name}</div></td><td class="msg-cell">${paras.map(escapeForHtml).join('<br>')}${threadTag}</td></tr>`;
+  return `<tr class="msg"><td class="ts-cell">${tsHtml}</td><td class="nick-cell"><div class="m-ov">${name}</div></td><td class="msg-cell">${contents}${threadTag}</td></tr>`;
 }
 
 function getNickClass(nick) {
@@ -195,26 +213,6 @@ function getNickClass(nick) {
     nickClass += 16; // uuuuugh
   }
   return `nick-${nickClass}`;
-}
-
-
-// FTS5 treats most punctuation as syntax, so match each word (or "quoted phrase") literally by making it an FTS5 string
-// a trailing * still means a prefix search
-function toFtsQuery(input) {
-  let terms = [];
-  for (let [, phrase, phrasePrefix, word] of input.matchAll(/"([^"]*)"?(\*?)|(\S+)/g)) {
-    let text = phrase ?? word;
-    let prefix = phrase != null ? phrasePrefix === '*' : word.endsWith('*');
-    if (phrase == null && prefix) {
-      text = text.slice(0, -1);
-    }
-    // FTS5 ignores punctuation, so a term without any letters or numbers would match nothing
-    if (!/[\p{L}\p{N}]/u.test(text)) {
-      continue;
-    }
-    terms.push('"' + text.replace(/"/g, '""') + '"' + (prefix ? '*' : ''));
-  }
-  return terms.join(' ');
 }
 
 function escapeForHtml(str) {
