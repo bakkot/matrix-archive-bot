@@ -51,3 +51,17 @@ Queries support words, `"phrases"`, prefixes (`decorat*`), `author:name` (matche
 ## TODO
 
 This bot only supports basic messages for now. Images etc are not logged, and reactions are logged but not displayed.
+
+## Migrating from before 2026-12
+
+I rewrote a bunch of stuff in December 2026. If you are opposed to running LLM-assisted code, the last commit that was unassisted is f1fff5f (but if you want to fork from there I recommend talking to me first since there's at least one persistent XSS as of that commit).
+
+I figured this would be a good time to batch a number of breaking changes; as such, you'll need to do some manual cleanup and may need other migration steps as below. Pause any scheduled runs while you do this.
+
+1. Upgrade to Node.js 24 or later and run `npm ci`.
+1. If you run the individual `render-*.js` scripts, `scripts/make-dbs.js`, or `npm run build-search-script`, replace those steps with a single `npm run render` (or `node render.js`). This now builds the search bundle and indexes too. There is no longer support for building individual parts. On the other hand, the scripts are now smarter about rebuilding all and only the necessary parts when things change.
+1. Run `rm -rf resources/search-js logs/docs/_indexes sql` to remove the old webpack output and FTS5 search indexes. (We now use esbuild and [a custom search library](https://github.com/bakkot/updatable-static-search) specialized for this purpose.)
+1. Run `npm run collect -- --check-redactions` to scan each room's full history and remove the contents of messages redacted before the bot started tracking redactions.
+1. Run `npm run render`. The first run rebuilds all HTML pages, plaintext logs, and search indexes. If you keep your rendered outputs in git, expect a large diff.
+
+You can then resume your usual `npm run collect` and `npm run render` schedule.
