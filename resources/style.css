@@ -234,9 +234,9 @@ blockquote {
 #load-more, #thinking {
   margin: 1em;
 }
-#search-output .ts-cell {
-  padding-bottom: 1em;
-  padding-top: 1em;
+#search-output td {
+  padding-top: .5em;
+  padding-bottom: .5em;
 }
 #search-output tr {
   border-bottom: 1px dashed #777;
@@ -259,11 +259,15 @@ blockquote {
 .nick-col {
   width: 13ex;
 }
-.thread-index-entry .ts-cell {
-  white-space: nowrap;
+.thread-index-entry {
+  border-bottom: 1px dashed #777;
 }
 .thread-index-entry td {
-  border-top: 1px solid #ddd;
-  padding-top: .3em;
-  padding-bottom: .3em;
+  vertical-align: middle;
+  padding-top: .5em;
+  padding-bottom: .5em;
+}
+.thread-index-entry .ts-cell {
+  white-space: nowrap;
+  text-align: center;
 }
