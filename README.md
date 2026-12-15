@@ -52,6 +52,31 @@ Queries support words, `"phrases"`, prefixes (`decorat*`), `author:name` (matche
 
 This bot only supports basic messages for now. Images etc are not logged, and reactions are logged but not displayed.
 
+## Tips for hosting on GitHub Pages
+
+The simplest setup is to make `logs/` its own git repo, push it to GitHub, and have Pages serve the `docs/` folder of its `main` branch. Then after each `collect` and `render`, commit and push.
+
+### Keeping the repo to a single commit
+
+You can keep the repo as a single commit, amended and force-pushed on every update. This keeps the git history smaller. Run this in `logs/` after rendering:
+
+```sh
+git add -A
+if ! git diff --cached --quiet; then
+  git rev-parse origin/main > .git/shallow
+  git commit -q --amend --reset-author -m "logs as of $(date -u +%F)"
+  git push -q --force origin main
+  rm .git/shallow
+fi
+```
+
+Marking the remote's commit as shallow causes git to check the local commit for files already present in that commit (so that it can avoid sending those files), instead of assuming that because the branch has no history in common with the remote all files must be new (and so must be sent). Some caveats:
+
+- This relies on undocumented git behavior. If that ever changes, pushes will still work, but will upload the whole repo each time.
+- It assumes nothing else pushes to the repo. If something does it will get overwritten and the full set of logs will need to be sent, not just the modified files.
+- Old versions stay in your local repo until they're cleaned up. Every so often (e.g. weekly), and not at the same time as other git commands in the repo, run `git reflog expire --expire=now --all && git gc --prune=now`. For a sense of scale, 30 total rooms with active rooms updated about 30 times a day accumulate roughly 17 MB a week.
+- GitHub keeps commits which are no longer on any branch, so redactions remain technically reachable. To purge redacted messages from GitHub, ask GitHub support to garbage-collect the repo. If this is going to matter a lot, GitHub Pages is not a good way to host.
+
 ## Migrating from before 2026-12
 
 I rewrote a bunch of stuff in December 2026. If you are opposed to running LLM-assisted code, the last commit that was unassisted is f1fff5f (but if you want to fork from there I recommend talking to me first since there's at least one persistent XSS as of that commit).
