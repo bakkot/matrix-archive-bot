@@ -84,6 +84,7 @@ const REACTIONS_DIR = 'reactions';
   // https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3joined_rooms
   let { joined_rooms } = await api('joined_rooms');
 
+  let joinedSet = new Set(joined_rooms);
   let seen = new Set;
   let toInspect = joined_rooms;
   let allNonSpaceRooms = [];
@@ -104,8 +105,13 @@ const REACTIONS_DIR = 'reactions';
         return;
       }
       if (!Array.isArray(state)) {
+        if (state.errcode === 'M_FORBIDDEN' && !joinedSet.has(roomId)) {
+          // a space child the bot hasn't joined; matrix.org only shows these to non-members if the room is
+          // world-readable and matrix.org has a copy of it (some matrix.org user is in it), so this is expected
+          return;
+        }
         if (state.errcode) {
-          console.log(`could not fetch state for ${roomId}, errcode: ${state.errcode}`);
+          console.error(`could not fetch state for ${roomId}, errcode: ${state.errcode} (${state.error})`);
         } else {
           console.log(`could not fetch state for ${roomId} - got ${JSON.stringify(state)}`);
         }
